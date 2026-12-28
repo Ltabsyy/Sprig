@@ -66,7 +66,6 @@ struct Tab {
 };
 struct Options {
     string profile, snapshot;
-    std::shared_ptr<const LegacyAlbum> legacy;
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };

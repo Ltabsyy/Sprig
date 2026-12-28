@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "images.hpp"
-#include "diagnostics.hpp"
 #include "platform.hpp"
 #include "eui/app.h"
 #include <glad/glad.h>
@@ -104,21 +103,12 @@ Texture upload(const Bitmap& b,Texture reuse) {
 }
 Images::Images(const std::string& profile):dir((fs::u8path(profile)/"thumbs-v2").u8string()){
     const unsigned count=std::clamp(std::thread::hardware_concurrency()/2,2u,4u);
-    for(unsigned n=0;n<count;n++) workers.emplace_back([this,n]{
-        SPRIG_LOG("images.worker.start id=%u",n);
-        run(n==0);
-        SPRIG_LOG("images.worker.end id=%u",n);
-    });
+    for(unsigned n=0;n<count;n++) workers.emplace_back(&Images::run,this,n==0);
 }
 Images::~Images(){
-    SPRIG_LOG("images.stop workers=%zu",workers.size());
     { std::lock_guard guard(mutex); stop=true; }
     signal.notify_all();
-    for(size_t n=0;n<workers.size();++n){
-        SPRIG_LOG("images.join.begin id=%zu",n);
-        workers[n].join();
-        SPRIG_LOG("images.join.end id=%zu",n);
-    }
+    for(auto& worker:workers) worker.join();
 }
 void Images::show(std::string path,bool reload){
     if(path==current.path && !reload) return;
@@ -155,18 +145,12 @@ void Images::run(bool foreground){
             if(j.edge) p.bitmap=readThumbnail(decoder,fs::u8path(dir),j.key,j.path,j.edge,
                                               j.priority==Refine?nullptr:&preview);
             else {
-                SPRIG_LOG("photo.decode.begin request=%llu",static_cast<unsigned long long>(j.serial));
                 p.exif=readExif(j.path);
                 fileInfo(p.path,p.bytes,p.modified,p.created);
                 p.bitmap=decoder.decode(j.path,8192,&p.info,true);
                 if(!p.bitmap) p.bitmap=decoder.decode(j.path,4096,&p.info,true);
             }
-        } catch(...) { SPRIG_LOG("decode.exception edge=%d",j.edge); p.bitmap={}; }
-#ifdef SPRIG_ENABLE_LOGGING
-        if(!j.edge)
-            SPRIG_LOG("photo.decode.end request=%llu ok=%d",static_cast<unsigned long long>(j.serial),int(bool(p.bitmap)));
-        else if(!p.bitmap) SPRIG_LOG("thumbnail.failed edge=%d",j.edge);
-#endif
+        } catch(...) { p.bitmap={}; }
         p.loaded=true;
         {
             std::lock_guard guard(mutex);

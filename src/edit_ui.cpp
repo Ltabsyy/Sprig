@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
-#include "diagnostics.hpp"
 #include <GLFW/glfw3.h>
 #include <cmath>
 
@@ -24,11 +23,9 @@ void Sprig::edit(){
     }
     try {editor.reset(p.bitmap);}catch(...){notice("内存不足，无法编辑");return;}
     tab().turns=0;tab().reset();selection={};editing=true;changed=true;
-    SPRIG_LOG("editor.start");
     tool=Tool::Crop;
 }
 void Sprig::finish(){
-    SPRIG_LOG("editor.end");
     selection={}; editing=false; editor.reset(); edited.reset();changed=false;
     if(active>=0) tab().reset();
 }
@@ -49,12 +46,9 @@ bool Sprig::save(){
     }
     auto dest=fs::u8path(result.paths.front());
     if(!dest.has_extension()) dest+=".png";
-    SPRIG_LOG("editor.save.begin");
     if(!savePngCopy(editor.image(),dest.u8string())){
-        SPRIG_LOG("editor.save.failed");
         notice("保存失败，请使用可写目录下尚不存在的 PNG 文件名");return false;
     }
-    SPRIG_LOG("editor.save.end");
     finish(); library.refresh(); notice("已保存副本  ·  "+dest.filename().u8string()); return true;
 }
 void Sprig::rotate(int n){

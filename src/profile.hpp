@@ -4,9 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
-#include <memory>
 #include <string>
-#include <vector>
 
 namespace sprig {
 enum class SortKey { Modified, Name };
@@ -37,15 +35,6 @@ private:
     std::map<std::pair<int,int>,AlbumPosition> positions;
 };
 
-struct LegacyAlbum {
-    Preferences prefs;
-    std::vector<std::string> roots, favorites;
-};
-
-struct Profile {
-    std::string folder;
-    std::shared_ptr<const LegacyAlbum> legacy;
-};
-// An empty result means no usable executable-relative directory.
-Profile chooseProfile(const std::filesystem::path& executableDir);
+// Return the UTF-8 path of SprigData next to the executable, or empty on failure.
+std::string createProfileDirectory(const std::filesystem::path& executableDir);
 } // namespace sprig

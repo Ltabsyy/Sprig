@@ -1,4 +1,4 @@
-# 枝头 Sprig 0.8.2
+# 枝头 Sprig 0.9.0
 
 枝头是一款用 C++17 和 [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 编写的本地相册。Windows x64 版只需一个可执行文件，双击 `Sprig.exe` 即可运行。程序使用系统字体、图形驱动、系统图片解码器和 SQLite，无需安装额外运行库。建议使用支持 OpenGL 3.3 的 Windows 10/11。
 
@@ -62,22 +62,17 @@
 - 文件上限 256 MiB，GIF 上限 64 MiB，SVG 上限 8 MiB。Windows WIC 图像上限为 2 亿像素。解码后的单幅图最多 192 MiB，大图浏览会限制最长边到 8192 或 4096 像素。编辑历史最多 32 步，大图会减少步数。
 - 目录暂时离线时保留索引。跳过隐藏项、符号链接和 Windows 目录联接。收藏按路径识别，外部移动或改名后可能失效。部分网络盘和外部变化需按 F5 刷新。
 
-## 缓存与升级
+## 相册数据与备份
 
-相册数据固定保存在 `Sprig.exe` 同级的 `SprigData` 目录，首次启动自动创建。请把程序解压到可写的文件夹。无论从哪个工作目录或快捷方式启动，程序都不会改用 AppData 或其他备用目录。发行版不再接受 `--profile`。
+相册数据固定保存在 `Sprig.exe` 同级的 `SprigData` 目录，首次启动自动创建。请把程序解压到可写的文件夹。无论从哪个工作目录或快捷方式启动，枝头都使用同一份数据。
 
 | 文件或目录 | 内容 |
 | --- | --- |
 | `library.sqlite` | 相册、目录关系、显示范围、折叠状态、排除项、共享的照片索引与收藏 |
 | `settings.ini` | 主题、排序、缩略图尺寸、侧栏宽度、显示选项和各相册的浏览位置 |
 | `thumbs-v2/` | 可重新生成的缩略图 |
-| `logs/` | 仅日志版创建。每次启动一份本地诊断日志 |
 
-原图始终留在原位置。备份相册时，请先退出枝头，再复制整个 `SprigData`。分享软件时只需发送原始发行包或 EXE，避免带上个人路径和照片预览。
-
-**升级到 0.8.2** 时会使用新的索引和设置文件。原有的 `library-neo.sqlite` 和 `neo.ini` 留在原处。请重新添加相册，旧版的收藏、相册名称和显示设置不会自动转入。
-
-如需导入 0.1 版数据，可将 `zhitou.cache` 手动放到空的 `SprigData` 中再启动。只有此目录尚无索引和设置时，程序才会尝试只读导入。
+原图始终留在原位置。备份时，请先退出枝头，再复制整个 `SprigData`。升级时保留这个目录，将新版 `Sprig.exe` 放在它旁边即可沿用相册、收藏和设置。分享软件时只需发送原始发行包或 EXE，避免带上个人路径和照片预览。
 
 ## 构建
 
@@ -94,28 +89,13 @@ Windows 推荐安装 Visual Studio 的 C++ 桌面开发工作负载、Windows 10
 .\tools\package.ps1
 ```
 
-脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.8.2/`。如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片，检查真实窗口、显示比例、最小窗口布局、侧栏调宽、两级相册、重复收录、显示范围、排除与恢复、移除确认、排序切换、相册位置记忆、4K 预览、缩略画廊、全屏切换与窗口恢复、编辑及返回操作。
+脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.9.0/`。打包脚本生成 Windows x64 发行包和离线源码包。
+
+如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片，检查窗口布局、相册管理、浏览位置、4K 预览、缩略画廊、全屏切换和编辑操作。
 
 修改 `assets/sprig.svg` 后，可构建可选目标 `sprig_icon`，再运行生成的 `sprig_icon.exe assets/sprig.ico`，从同一份矢量图重新生成 Windows 多尺寸图标。
 
 EUI-NEO 固定到 [v0.6.8 的提交 6a7e90c](https://github.com/sudoevolve/EUI-NEO/tree/6a7e90c1f4f8b29a91937df37f8f23243cb8f581)。若未初始化子模块，CMake 会从上游拉取固定版本，也可设置 `-DEUI_SOURCE=本地源码目录`。打包脚本需要 `third_party/EUI-NEO` 下有完整的构建依赖。程序不分发框架演示素材、示例应用或字体。
-
-### 排查崩溃或关闭时未响应
-
-默认构建关闭日志。要生成日志版，在 CMake 配置时加上 `-DSPRIG_ENABLE_LOGGING=ON`。Windows 下可以直接运行以下命令。
-
-```powershell
-.\tools\build.cmd -DSPRIG_ENABLE_LOGGING=ON
-.\tools\package.ps1 -Logging
-```
-
-Windows 日志版安装到 `dist/Sprig-0.8.2-Logs/`，设置页的版本号旁会显示“日志版”。要沿用同版本的相册，可以把这个目录的 `Sprig.exe` 改名后放到原程序旁。再次单独运行 `.\tools\build.cmd` 会构建普通版。
-
-1. 用日志版启动，重现问题。程序运行时即可打开程序旁 `SprigData/logs/` 里最新的 `.log`。文件名包含本地启动时间和进程号，启动时会清理旧日志，通常保留最近 10 份。
-2. 如果窗口卡住，可以在结束进程前复制这份文件。每行开头的 `+…ms` 是启动后的毫秒数，`tid` 是线程编号。日志逐条写入操作系统，无需等程序正常退出。不会记录图片路径、文件名、搜索词或 EXIF 内容，也不会自动上传。
-3. 查找 `window.close.request`，结合 `images.join`、`wic.release`、`com.uninitialize`、`index.close` 等事件的 `.begin` 和 `.end` 判断哪些操作尚未完成。正常退出以 `session.exit code=0` 结束。
-
-Windows 日志版会记录访问冲突等异常的代码与指令地址。`exception.observed` 也可能来自被系统或程序处理的异常，单独出现不能证明进程已经崩溃。强制结束、断电或磁盘故障时可能没有最后一条记录。
 
 ### 跨平台边界
 
@@ -135,8 +115,8 @@ cmake --install build --prefix dist
 ### 运行参数
 
 ```powershell
-.\dist\Sprig-0.8.2\Sprig.exe --folder .\tests\fixtures
-.\dist\Sprig-0.8.2\Sprig.exe --properties .\tests\fixtures\exif.jpg
+.\dist\Sprig-0.9.0\Sprig.exe --folder .\tests\fixtures
+.\dist\Sprig-0.9.0\Sprig.exe --properties .\tests\fixtures\exif.jpg
 ```
 
 可直接传多个图片文件。`--folder` 和拖入文件夹时一样会询问如何处理子文件夹。可选 `--continuous`、`--edit` 和 `--snapshot 新文件.png` 分别用于连续排列、进入图片编辑和窗口截图后退出。自动截图模式下，新目录按“合并为一个相册”收录，跳过交互弹窗。截图和照片副本均拒绝覆盖已有文件。

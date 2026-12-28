@@ -45,7 +45,7 @@ void startupError(const std::string& message){
     std::fprintf(stderr,"%s\n",message.c_str());
 #endif
 }
-Profile defaultProfile(){
+std::string defaultProfile(){
     fs::path executable;
 #ifdef _WIN32
     std::wstring buffer(32768,L'\0');
@@ -60,7 +60,7 @@ Profile defaultProfile(){
     std::error_code ec;
     executable=fs::read_symlink("/proc/self/exe",ec);
 #endif
-    return chooseProfile(executable.parent_path());
+    return createProfileDirectory(executable.parent_path());
 }
 std::string picturesFolder(){
 #ifdef _WIN32

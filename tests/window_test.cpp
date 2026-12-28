@@ -4,7 +4,7 @@
 #include "platform.hpp"
 #include <cmath>
 #include <cstdlib>
-#include <fstream>
+#include <iostream>
 #ifdef _WIN32
 #include "frame_checks.hpp"
 #else
@@ -91,18 +91,17 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static double stageStarted=started;
     static std::uint64_t revision=0;
     auto fail=[&](const char* error) {
-        std::ofstream log(fs::u8path(a.options.profile)/"window.log");
-        log<<"Stage "<<stage<<": "<<error<<"\n";
+        std::cerr<<"Stage "<<stage<<": "<<error<<"\n";
         if(a.frame.fullscreen()){
             auto window=glfwGetCurrentContext();
             int w=0,h=0;
             glfwGetFramebufferSize(window,&w,&h);
-            log<<"framebuffer "<<w<<"x"<<h<<", layout "<<a.width<<"x"<<a.height<<", dpi "<<a.dpi
+            std::cerr<<"framebuffer "<<w<<"x"<<h<<", layout "<<a.width<<"x"<<a.height<<", dpi "<<a.dpi
                <<", focused "<<glfwGetWindowAttrib(window,GLFW_FOCUSED)
                <<", iconified "<<glfwGetWindowAttrib(window,GLFW_ICONIFIED)<<"\n";
-            log<<"image "<<a.images.current.path<<" loaded "<<a.images.current.loaded<<"\n";
+            std::cerr<<"image "<<a.images.current.path<<" loaded "<<a.images.current.loaded<<"\n";
             if(auto p=ui.find("photo"))
-                log<<"photo "<<p->x<<" "<<p->y<<" "<<p->width.value<<"x"<<p->height.value<<"\n";
+                std::cerr<<"photo "<<p->x<<" "<<p->y<<" "<<p->width.value<<"x"<<p->height.value<<"\n";
             const auto capture=fs::u8path(a.options.profile)/("failed-"+to_string(std::uint64_t(started*1000))+".png");
             snapshot(capture.u8string());
         }
@@ -344,10 +343,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==12){
         if(!ui.find("about.license") || ui.find("about.license")->text.find("MIT")==string::npos)
             return fail("license");
-        auto expectedName=string("枝头 Sprig  ")+sprig::version;
-#ifdef SPRIG_ENABLE_LOGGING
-        expectedName+="  ·  日志版";
-#endif
+        const auto expectedName=string("枝头 Sprig  ")+sprig::version;
         if(!ui.find("about.name") || ui.find("about.name")->text!=expectedName ||
            !ui.find("link.title") || ui.find("link.title")->text!="github.com/Ltabsyy/Sprig" ||
            !ui.find("link") || !ui.find("link")->onClick) return fail("settings version and repository");
@@ -1117,7 +1113,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             fs::remove(folder);
         }
         fs::remove(scrollFolder);
-        std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;
     }
     stageStarted=now(); ++stage; requestUpdate(); return 0;

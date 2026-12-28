@@ -48,8 +48,7 @@ struct Folder {
 // from the worker. poll() applies the newest snapshot and returns true on change.
 class Library {
 public:
-    explicit Library(std::string profile, std::function<void()> wake = {},
-                     std::shared_ptr<const LegacyAlbum> legacy = {});
+    explicit Library(std::string profile, std::function<void()> wake = {});
     ~Library();
     bool poll();
     // Inspect a batch on the index thread. Leaf folders are added directly.

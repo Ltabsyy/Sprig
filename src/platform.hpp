@@ -6,8 +6,7 @@
 #include <utility>
 namespace sprig {
 std::vector<std::string> arguments(int argc,char** argv);
-struct Profile;
-Profile defaultProfile();
+std::string defaultProfile();
 void startupError(const std::string& message);
 std::string picturesFolder();
 bool openFolder(const std::string& path);

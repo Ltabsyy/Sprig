@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "library.hpp"
-#include "diagnostics.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -308,22 +307,17 @@ struct Library::Worker {
     std::shared_ptr<const Photos> visible;
     Request filter{Op::Filter, {}};
     bool paused = false, dirty = true, treeDirty = true;
-    std::shared_ptr<const LegacyAlbum> legacy;
     std::thread thread;
 
-    Worker(std::string path, std::function<void()> signal, std::shared_ptr<const LegacyAlbum> previous)
-        : profile(fs::u8path(path)), wake(std::move(signal)), legacy(std::move(previous)),
-          thread([this]{ run(); }) {}
+    Worker(std::string path, std::function<void()> signal)
+        : profile(fs::u8path(path)), wake(std::move(signal)), thread([this]{ run(); }) {}
     ~Worker() {
-        SPRIG_LOG("index.stop");
         {
             std::lock_guard lock(mutex);
             stop = true;
         }
         cv.notify_one();
-        SPRIG_LOG("index.join.begin");
         thread.join();
-        SPRIG_LOG("index.join.end");
     }
     void post(Request cmd) {
         {
@@ -359,44 +353,6 @@ struct Library::Worker {
     }
     void exec(const char* sql) {
         check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
-    }
-    void importPrevious() {
-        // Only seed a new empty index. Keep parent roots when the old album
-        // contained both a directory and one of its children.
-        exec("BEGIN IMMEDIATE");
-        Statement any(db, "SELECT id FROM albums LIMIT 1");
-        if (any.next()) { exec("ROLLBACK"); return; }
-        auto roots = legacy->roots;
-        std::stable_sort(roots.begin(),roots.end(),[](const auto& a,const auto& b){return a.size()<b.size();});
-        std::vector<std::pair<fs::path,int>> inserted;
-        auto parent = [&](const fs::path& path){
-            for (const auto& pair : inserted) if (contains(pair.first,path)) return pair.second;
-            return 0;
-        };
-        Statement add(db, "INSERT INTO albums(path,name) VALUES(?,?)");
-        for (const auto& root : roots) {
-            const auto path = fs::u8path(root);
-            if (parent(path) || contains(profile,path)) continue;
-            add.bind(1,root);
-            add.bind(2,Folder{0,root}.folderName());
-            add.next();
-            inserted.emplace_back(path,int(sqlite3_last_insert_rowid(db)));
-        }
-        // A scan updates file attributes without replacing the favorite bit.
-        // Offline roots retain their favorites until they are reconnected.
-        Statement star(db, "INSERT OR IGNORE INTO photos(path,modified,bytes,day,favorite) VALUES(?,-1,0,'',1)");
-        Statement link(db, "INSERT OR IGNORE INTO album_photos(album,photo) SELECT ?,id FROM photos WHERE path=?");
-        for (const auto& file : legacy->favorites) {
-            auto path = fs::u8path(file);
-            int id = parent(path);
-            if (!id || !supported(path) || contains(profile,path)) continue;
-            star.bind(1,file);
-            star.next();
-            link.bind(1,id);
-            link.bind(2,file);
-            link.next();
-        }
-        exec("COMMIT");
     }
     void open() {
         fs::create_directories(profile);
@@ -442,7 +398,6 @@ struct Library::Worker {
             CREATE TEMP VIEW visible_members AS SELECT album,photo FROM album_photos
                 WHERE hidden=0 AND album NOT IN (SELECT id FROM suppressed);
         )sql");
-        if (legacy) { importPrevious(); legacy.reset(); }
         Statement list(db, "SELECT id,path,name,mode,parent,scope,collapsed,excluded,"
                            "(SELECT COUNT(*) FROM album_photos WHERE album=id AND hidden=0),"
                            "(SELECT COUNT(*) FROM album_photos WHERE album=id AND hidden=1) FROM albums ORDER BY id");
@@ -888,7 +843,6 @@ struct Library::Worker {
         scan = std::make_unique<Scan>();
         auto& s = *scan;
         s.id = queued.front();
-        SPRIG_LOG("scan.begin id=%d",s.id);
         queued.pop_front();
         const auto& folder = folders.at(s.id);
         s.root = fs::u8path(folder.path);
@@ -965,7 +919,6 @@ struct Library::Worker {
         const bool incomplete = s.incomplete && online;
         const bool force = queued.empty() || incomplete || (filter.id && viewing(s.id));
         completedPhotos += s.scanned;
-        SPRIG_LOG("scan.end id=%d files=%d online=%d incomplete=%d",s.id,s.scanned,int(online),int(incomplete));
         scan.reset();
         if (queued.empty()) completedPhotos = 0;
         scanProgress(force, incomplete);
@@ -1060,9 +1013,7 @@ struct Library::Worker {
     }
     void run() {
         try {
-            SPRIG_LOG("index.open.begin");
             open();
-            SPRIG_LOG("index.open.end albums=%zu",folders.size());
             for (;;) {
                 std::deque<Request> batch;
                 bool quit, timedOut = false;
@@ -1083,7 +1034,6 @@ struct Library::Worker {
                 else if (!paused && (scan || !queued.empty())) tick();
             }
         } catch (const std::exception& error) {
-            SPRIG_LOG("index.error sqlite=%d",db?sqlite3_extended_errcode(db):-1);
             scan.reset();
             queued.clear();
             discoveries.clear();
@@ -1094,18 +1044,12 @@ struct Library::Worker {
             forgotten.clear();
             publish(std::string("索引无法读写，请检查权限与磁盘空间并重启。") + error.what());
         }
-        if (db) {
-            SPRIG_LOG("index.close.begin");
-            const int status = sqlite3_close(db);
-            SPRIG_LOG("index.close.end sqlite=%d",status);
-            (void)status;
-        }
+        if (db) sqlite3_close(db);
     }
 };
 
-Library::Library(std::string profile, std::function<void()> wake,
-                 std::shared_ptr<const LegacyAlbum> legacy)
-    : worker_(std::make_unique<Worker>(std::move(profile), std::move(wake), std::move(legacy))) {}
+Library::Library(std::string profile, std::function<void()> wake)
+    : worker_(std::make_unique<Worker>(std::move(profile), std::move(wake))) {}
 Library::~Library() = default;
 
 bool Library::poll() {

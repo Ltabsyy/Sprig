@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
-#include "branding.hpp"
-#include "diagnostics.hpp"
 #include "platform.hpp"
 #include <GLFW/glfw3.h>
 
@@ -17,26 +15,16 @@ const DslAppConfig& dslAppConfig(){
         .logicalWindowSize(1160,760).centerWindow().clearColor(sprig::white)
         .windowDarkMode([]{return album && album->prefs.dark;})
         .iconPath("").fps(60)
-        .onStart([]{
-            SPRIG_LOG("app.start files=%zu folders=%zu",opts.files.size(),opts.folders.size());
-            album=std::make_unique<sprig::Sprig>(opts);
-            opts.legacy.reset();
-        })
+        .onStart([]{album=std::make_unique<sprig::Sprig>(opts);})
         .onKeyEvent([](const eui::KeyEvent& e){if(album) album->key(e);})
-        .onFileDrop([](const eui::FileDropEvent& e){
-            if(album) album->drop(e);
-        }).onShutdown([]{
-            SPRIG_LOG("app.shutdown.begin");
-            album.reset();
-            SPRIG_LOG("app.shutdown.end");
-        });
+        .onFileDrop([](const eui::FileDropEvent& e){if(album) album->drop(e);})
+        .onShutdown([]{album.reset();});
     return config;
 }
 void compose(eui::Ui& ui,const eui::Screen& screen){
     static bool init=false;
     if(!init) {
         sprig::setupWindow([]{return album->closing();});
-        SPRIG_LOG("window.ready");
         init=true;
     }
     album->compose(ui,screen);
@@ -79,20 +67,12 @@ int main(int argc,char** argv){
         else if(a=="--edit") opts.edit=true;
         else if(a.rfind("--",0)!=0) opts.files.push_back(a);
     }
+    if(opts.profile.empty()) opts.profile=sprig::defaultProfile();
     if(opts.profile.empty()){
-        auto profile=sprig::defaultProfile();
-        if(profile.folder.empty()){
-            sprig::startupError("无法在程序旁创建 SprigData。请把程序移到可写的文件夹后重试。");
-            return 2;
-        }
-        opts.profile=std::move(profile.folder);
-        opts.legacy=std::move(profile.legacy);
+        sprig::startupError("无法在程序旁创建 SprigData。请把程序移到可写的文件夹后重试。");
+        return 2;
     }
-#ifdef SPRIG_ENABLE_LOGGING
-    sprig::diagnostics::Session session(opts.profile,sprig::version);
-#endif
     int code=eui_app_run();
-    SPRIG_LOG("session.exit code=%d",code?code:result);
     return code?code:result;
 }
 namespace sprig {
@@ -100,9 +80,8 @@ double now(){
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
-Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate,o.legacy),images(o.profile){
+Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate),images(o.profile){
     loadSettings();
-    options.legacy.reset();
     if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
     // Snapshot automation cannot interact with the folder choice dialog.
     if(o.snapshot.empty()) library.inspect(o.folders);
@@ -111,13 +90,11 @@ Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate,o
     if(active>=0) tab().info=o.properties;
 }
 void Sprig::loadSettings(){
-    if(!prefs.load(fs::u8path(options.profile)) && options.legacy) prefs=options.legacy->prefs;
+    prefs.load(fs::u8path(options.profile));
 }
 void Sprig::saveSettings(){
-    if(!prefs.save(fs::u8path(options.profile))){
-        SPRIG_LOG("settings.save.failed");
+    if(!prefs.save(fs::u8path(options.profile)))
         notice("设置保存失败，请检查数据目录的写入权限。");
-    }
 }
 void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
 void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
@@ -192,7 +169,6 @@ void Sprig::dismissDialog(){
     else {modal=Modal::None;after={};}
 }
 void Sprig::open(Tab item){
-    SPRIG_LOG("viewer.open album=%d index=%d",int(bool(item.list)),item.index);
     // Reuse an existing navigation order after a favorite-only database update.
     // A folder or filter change keeps the previous tab's original sequence.
     if(item.list) for(auto& t:tabs){
@@ -222,7 +198,6 @@ void Sprig::activate(int n){
 }
 void Sprig::closeTab(int n){
     if(n<0 || n>=int(tabs.size())) return;
-    SPRIG_LOG("viewer.close_tab index=%d",n);
     if(tabs.size()==1 && tabs[n].list){
         backToAlbum();
         tabs.clear(); active=-1;
@@ -237,7 +212,6 @@ void Sprig::selectPhoto(int index){
     if(!t.list || index<0 || index>=int(t.list->size())) return;
     t.galleryOffset=0;
     if(index==t.index) return;
-    SPRIG_LOG("viewer.select index=%d",index);
     t.index=index; t.path=(*t.list)[index].path; t.turns=0; t.reset();
     windowedView={};
     activate(active);
@@ -277,9 +251,9 @@ void Sprig::check(Action next){
     next();
 }
 bool Sprig::closing(){
-    SPRIG_LOG("window.close.request dirty=%d tabs=%zu",int(dirty()),tabs.size());
     if(!dirty()) return true;
-    check([]{SPRIG_LOG("window.close.confirmed"); quit();}); return false;
+    check([]{quit();});
+    return false;
 }
 void Sprig::key(const eui::KeyEvent& e){
     using K=eui::InputKey;

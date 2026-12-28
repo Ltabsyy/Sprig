@@ -62,52 +62,12 @@ bool Preferences::save(const fs::path& folder) const {
     return false;
 }
 
-namespace {
-std::shared_ptr<const LegacyAlbum> readCache(const fs::path& file) {
-    std::error_code ec;
-    if (!fs::is_regular_file(file,ec) || fs::file_size(file,ec)>32*1024*1024 || ec) return {};
-    std::ifstream in(file,std::ios::binary);
-    auto album = std::make_shared<LegacyAlbum>();
-    auto& prefs = album->prefs;
-    int order, density;
-    std::string tag;
-    if (!(in >> tag >> order >> density >> prefs.dark) || tag!="Zhitou-1" ||
-        order<0 || order>3 || density<0 || density>2) return {};
-    constexpr int sizes[] = {296,212,150};
-    prefs.tile = sizes[density];
-    prefs.order = {order<2 ? SortKey::Modified : SortKey::Name, order==1 || order==2};
-    prefs.showNames = true;
-    prefs.grouped = false;
-    while (in >> tag) {
-        if (tag=="end") {
-            in >> std::ws;
-            return in.eof() && !in.bad() ? album : nullptr;
-        }
-        std::string s;
-        if (!(in >> std::quoted(s)) || s.empty() || s.find('\0')!=std::string::npos) return {};
-        try {
-            auto path = fs::u8path(s).lexically_normal().make_preferred();
-            if (!path.is_absolute()) return {};
-            if (tag=="folder") album->roots.push_back(path.u8string());
-            else if (tag=="favorite") album->favorites.push_back(path.u8string());
-            else return {};
-        } catch (const std::exception&) { return {}; }
-    }
-    return {};
-}
-}
-
-Profile chooseProfile(const fs::path& executableDir) {
+std::string createProfileDirectory(const fs::path& executableDir) {
     if (!executableDir.is_absolute()) return {};
-    const auto folder=executableDir/"SprigData";
+    const auto folder = executableDir/"SprigData";
     std::error_code ec;
     fs::create_directories(folder,ec);
     if (ec) return {};
-    Profile result{folder.u8string(),{}};
-    // Only import a legacy file explicitly placed inside this portable profile.
-    if (!fs::exists(folder/"library.sqlite",ec) && !ec &&
-        !fs::exists(folder/"settings.ini",ec) && !ec)
-        result.legacy=readCache(folder/"zhitou.cache");
-    return result;
+    return folder.u8string();
 }
 } // namespace sprig

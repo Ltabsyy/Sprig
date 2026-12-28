@@ -52,10 +52,136 @@ void filter(Library& lib, int id, bool favorites, const std::string& query, spri
     lib.filter(id, favorites, query, order);
     waitFor(lib, "filter", [&]{ return lib.revision > previous; });
 }
+
+void subfolders(const fs::path& base) {
+    using sprig::Subfolders;
+    const auto profile=(base/"scope-profile").u8string();
+    const auto parent=base/fs::u8path("旅 行");
+    const auto child=parent/fs::u8path("杭州");
+    const auto deep=parent/fs::u8path("苏州/夜景");
+    const auto star=child/"a.jpg";
+    fs::create_directories(child);
+    fs::create_directories(deep);
+    fs::create_directories(parent/"empty");
+    fs::create_directories(parent/".hidden");
+    write(parent/"cover.jpg");
+    write(star);
+    write(deep/"b.jpg");
+    write(parent/".hidden"/"ignored.png");
+    write(parent/"empty"/"readme.txt");
+    int mainId=0, childId=0;
+    {
+        Library lib(profile);
+        lib.inspect({parent.u8string(),parent.u8string()});
+        waitFor(lib,"inspect before adding",[&]{return !lib.choices.empty();});
+        assert(lib.choices.size()==1 && lib.choices.front().size()==1 && lib.folders().empty());
+        lib.add(lib.choices.front().front(),Subfolders::Include);
+        lib.choices.pop_front();
+        waitFor(lib,"merged",[&]{return !lib.busy && lib.photos().size()==3;});
+        assert(lib.folders().size()==1 && lib.folders()[0].recursive);
+        mainId=lib.folders()[0].id;
+        lib.favorite(fs::canonical(star).u8string());
+        filter(lib,0,true,"");
+        assert(lib.photos().size()==1);
+        lib.setAlbumName(mainId,"自定义");
+        lib.setRecursive(mainId,false);
+        waitFor(lib,"narrow",[&]{return !lib.busy && !lib.folders()[0].recursive;});
+        assert(lib.photos().empty());
+        filter(lib,0,false,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].name=="cover.jpg");
+    }
+    {
+        Library lib(profile);
+        waitFor(lib,"persistent local scope",[&]{return lib.ready && !lib.busy;});
+        assert(lib.photos().size()==1 && !lib.folders()[0].recursive);
+        lib.setRecursive(mainId,true);
+        waitFor(lib,"expand",[&]{return !lib.busy && lib.photos().size()==3;});
+        filter(lib,mainId,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].name=="a.jpg");
+        lib.setRecursive(mainId,false);
+        lib.add(parent.u8string(),Subfolders::Separate);
+        waitFor(lib,"separate albums",[&]{return !lib.busy && lib.folders().size()==3;});
+        assert(lib.folders()[0].name=="自定义" && lib.folders()[0].id==mainId);
+        assert(lib.folders()[0].hasAlbumBelow(lib.folders()));
+        for(auto& folder:lib.folders()){
+            assert(!folder.recursive);
+            if(folder.name=="杭州") childId=folder.id;
+        }
+        assert(childId>0);
+        filter(lib,childId,false,"");
+        assert(lib.photos().size()==1 && lib.photos().front().favorite);
+        lib.setRecursive(mainId,true);
+        waitFor(lib,"reject conflicting scope",[&]{return !lib.message.empty();});
+        assert(!lib.folders().front().recursive);
+        filter(lib,0,false,"");
+        assert(lib.photos().size()==3);
+        lib.add(parent.u8string(),Subfolders::Separate);
+        waitFor(lib,"repeat split",[&]{return !lib.busy && !lib.message.empty();});
+        assert(lib.folders().size()==3 && lib.photos().size()==3);
+        fs::create_directories(parent/"later");
+        write(parent/"later"/"later.png");
+        write(child/"next.bmp");
+        lib.refresh();
+        waitFor(lib,"shallow refresh",[&]{return !lib.busy && lib.photos().size()==4;});
+        assert(lib.folders().size()==3);
+        for(auto& p:lib.photos()) assert(p.name!="later.png");
+        lib.remove(mainId);
+        waitFor(lib,"independent removal",[&]{return lib.folders().size()==2;});
+        assert(lib.photos().size()==3 && fs::exists(parent/"cover.jpg"));
+        lib.add(parent.u8string(),Subfolders::Ignore);
+        waitFor(lib,"local parent of existing albums",[&]{return !lib.busy && lib.folders().size()==3;});
+        assert(lib.photos().size()==4);
+    }
+    {
+        Library lib(profile);
+        waitFor(lib,"independent restart",[&]{return lib.ready && !lib.busy;});
+        assert(lib.folders().size()==3 && lib.photos().size()==4);
+        filter(lib,childId,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].name=="a.jpg");
+        lib.inspect({(parent/"later").u8string()});
+        waitFor(lib,"leaf without prompt",[&]{return !lib.busy && lib.folders().size()==4;});
+        assert(lib.choices.empty());
+    }
+}
+
+void bulkImport(const fs::path& base) {
+    const auto root = base/"many";
+    const auto data = root/"SprigData";
+    constexpr int albums = 128;
+    for (int i = 0; i < albums; ++i) {
+        const auto dir = root/std::to_string(i)/"same";
+        fs::create_directories(dir);
+        for (int j = 0; j < 8; ++j) write(dir/(std::to_string(j)+".jpg"));
+    }
+    fs::create_directories(data/"thumbs-v2");
+    write(data/"thumbs-v2"/"cached.jpg");
+    Library lib(data.u8string());
+    lib.pause(true);
+    lib.add(root.u8string(), sprig::Subfolders::Separate);
+    waitFor(lib, "paused discovery", [&]{ return lib.paused && lib.discovering; });
+    assert(lib.folders().empty());
+    lib.pause(false);
+    waitFor(lib, "bulk import", [&]{ return !lib.busy && !lib.paused; });
+    assert(lib.folders().size() == albums && lib.photos().size() == albums*8);
+    for (const auto& f : lib.folders()) assert(f.name == "same" && !f.recursive);
+    const auto last = lib.folders().back();
+    filter(lib, last.id, false, {});
+    assert(lib.photos().size() == 8);
+    for (const auto& photo : lib.photos()) assert(photo.root == last.id);
+    lib.add(root.u8string(), sprig::Subfolders::Separate);
+    waitFor(lib, "bulk reimport", [&]{ return !lib.busy && !lib.message.empty(); });
+    assert(lib.folders().size() == albums && lib.photos().size() == 8);
+    lib.remove(lib.folders().front().id);
+    lib.refresh();
+    waitFor(lib, "after bulk refresh", [&]{ return !lib.busy && lib.folders().size() == albums-1; });
+    assert(lib.photos().size() == 8 && lib.photos().front().root == last.id);
+}
 }
 
 int main() {
     Fixture fixture;
+    subfolders(fixture.base);
+    bulkImport(fixture.base);
     const auto profile = (fixture.base / fs::u8path("数据")).u8string();
     const auto trip = fixture.base / fs::u8path("旅行");
     const auto other = fixture.base / fs::u8path("旅行手记");
@@ -146,7 +272,7 @@ int main() {
     {
         Library lib(profile);
         waitFor(lib, "offline startup", [&]{ return !lib.busy && !lib.folders().empty(); });
-        assert(lib.folders().front().offline && lib.folders().front().name == "初夏的上海");
+        assert(lib.folders().front().recursive && lib.folders().front().offline && lib.folders().front().name == "初夏的上海");
         assert(lib.photos().size() == count+2);
         filter(lib, id, true, {});
         assert(lib.photos().size() == 1 && lib.photos()[0].favorite);

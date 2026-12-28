@@ -78,6 +78,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static vector<Photo> neighbors;
     static fs::path large;
     static fs::path scrollFolder;
+    static fs::path trip,outing;
+    static std::size_t beforeImport=0;
+    static int tripId=0;
     static int scrollRoot=0;
     static float albumY=0,allY=0,favoritesY=0;
     static int normalW=0,normalH=0;
@@ -870,6 +873,97 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         a.prefs.timeline=true;
         a.changeTile(198);
         for(int i=0;i<48;++i) fs::remove(scrollFolder/("sample-"+to_string(i)+".jpg"));
+        beforeImport=a.library.folders().size();
+        trip=scrollFolder/fs::u8path("旅行");
+        outing=scrollFolder/fs::u8path("秋游");
+        for(const auto& folder:{trip,outing}){
+            fs::create_directories(folder/fs::u8path("夜景"));
+            for(const auto& dir:{folder,folder/fs::u8path("夜景")})
+                fs::copy_file(fs::u8path(a.library.photos().front().path),dir/"a.jpg");
+        }
+        a.receive({trip.u8string()});
+    }else if(stage==85){
+        if(a.modal!=Modal::AddAlbum || now()-stageStarted<.15) return 0;
+        if(!ui.find("import.include.dot") || ui.find("import.remaining") || !ui.find("import.add"))
+            return fail("initial folder choice");
+        captureStage("subfolders");
+        press(Key::Down);
+        if(a.importMode!=Subfolders::Ignore) return fail("keyboard folder choice");
+        press(Key::Escape);
+        if(a.modal!=Modal::None || !a.library.choices.empty()) return fail("cancel folder import");
+        a.receive({trip.u8string(),outing.u8string()});
+    }else if(stage==86){
+        if(a.modal!=Modal::AddAlbum) return 0;
+        if(a.library.folders().size()!=beforeImport || !click("import.separate") || !click("import.remaining"))
+            return fail("batch folder choice");
+        a.prefs.dark=true;
+    }else if(stage==87){
+        if(now()-stageStarted<.2) return 0;
+        if(!ui.find("import.separate.dot") || !ui.find("import.tick")) return fail("batch selections");
+        captureStage("subfolders-dark");
+        if(!click("import.add") || !a.library.choices.empty()) return fail("confirm batch import");
+        a.prefs.dark=false;
+    }else if(stage==88){
+        if(a.library.folders().size()!=beforeImport+4 || a.library.photos().size()!=1) return 0;
+        if(a.message!="已创建 4 个独立相册") return fail("batch album count");
+        for(std::size_t i=beforeImport;i<a.library.folders().size();++i){
+            const auto& folder=a.library.folders()[i];
+            if(folder.recursive) return fail("non-local album created by split");
+            if(folder.name=="旅行") tripId=folder.id;
+        }
+        if(!tripId || a.modal!=Modal::None) return fail("flat album list");
+        a.folderScroll=0;
+    }else if(stage==89){
+        if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("manage parent album");
+    }else if(stage==90){
+        if(now()-stageStarted<.15) return 0;
+        if(!disabled("album.recursive")) return fail("overlapping recursive scope allowed");
+        captureStage("scope-conflict");
+        if(!click("cancel")) return fail("cancel manage");
+        if(!click(("dir"+to_string(a.library.folders()[beforeImport+1].id)+".more").c_str()))
+            return fail("manage child album");
+    }else if(stage==91){
+        if(!click("album.recursive") || !click("album.save")) return fail("toggle child scope");
+    }else if(stage==92){
+        if(!a.library.folders()[beforeImport+1].recursive) return 0;
+        a.receive({trip.u8string()});
+    }else if(stage==93){
+        if(a.modal!=Modal::AddAlbum || now()-stageStarted<.15) return 0;
+        if(!disabled("import.include") || !ui.find("import.separate.dot"))
+            return fail("repeat import offered an overlapping merge");
+        captureStage("repeat-import");
+        press(Key::Down);
+        if(a.importMode!=Subfolders::Ignore) return fail("keyboard selected disabled merge");
+        press(Key::Up);
+        if(a.importMode!=Subfolders::Separate) return fail("keyboard selected disabled merge");
+        press(Key::Escape);
+        a.browse(0,false);
+        for(std::size_t i=beforeImport;i<a.library.folders().size();++i)
+            a.library.remove(a.library.folders()[i].id);
+    }else if(stage==94){
+        if(a.library.folders().size()!=beforeImport) return 0;
+        a.receive({trip.u8string()});
+    }else if(stage==95){
+        if(a.modal!=Modal::AddAlbum) return 0;
+        press(Key::Down);
+        press(Key::Enter);
+        if(a.modal!=Modal::None || !a.library.choices.empty()) return fail("keyboard confirm");
+    }else if(stage==96){
+        if(a.library.busy || a.library.folders().size()!=beforeImport+1 || a.library.photos().size()!=1) return 0;
+        auto& folder=a.library.folders().back();
+        if(folder.recursive || folder.id!=a.root || a.library.photos().front().root!=folder.id)
+            return fail("only current folder");
+        a.browse(0,false);
+        a.library.remove(folder.id);
+    }else if(stage==97){
+        if(a.library.folders().size()!=beforeImport) return 0;
+        for(const auto& folder:{trip,outing}){
+            const auto child=folder/fs::u8path("夜景");
+            fs::remove(child/"a.jpg");
+            fs::remove(child);
+            fs::remove(folder/"a.jpg");
+            fs::remove(folder);
+        }
         fs::remove(scrollFolder);
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;

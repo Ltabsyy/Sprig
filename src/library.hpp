@@ -2,6 +2,7 @@
 #pragma once
 #include "profile.hpp"
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,11 +25,14 @@ struct Photo {
     }
 };
 
+enum class Subfolders { Include, Ignore, Separate };
+
 struct Folder {
     int id = 0;
     std::string path, name; // name is the album's display name
-    bool offline = false;
+    bool offline = false, recursive = true;
     std::string folderName() const;
+    bool hasAlbumBelow(const std::vector<Folder>& folders) const;
 };
 
 // All public methods run on the UI thread. wake() only signals the event loop
@@ -39,7 +43,12 @@ public:
                      std::shared_ptr<const LegacyAlbum> legacy = {});
     ~Library();
     bool poll();
-    void add(std::string path);
+    // Inspect a batch on the index thread. Leaf folders are added directly.
+    void inspect(std::vector<std::string> paths);
+    std::deque<std::vector<std::string>> choices;
+    void add(std::string path, Subfolders mode = Subfolders::Include);
+    void addBatch(std::vector<std::string> paths, Subfolders mode);
+    void setRecursive(int id, bool recursive);
     void setAlbumName(int id, std::string name); // empty restores the folder name
     void remove(int id); // index only
     void refresh(int id = 0);
@@ -50,7 +59,7 @@ public:
     const std::vector<Photo>& photos() const { return *visible_; }
     std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }
     const std::vector<Folder>& folders() const { return folders_; }
-    bool ready = false, busy = false, paused = false;
+    bool ready = false, busy = false, paused = false, discovering = false;
     int scanned = 0;
     std::string message; // notification for this poll only
     int added = 0;       // added or already indexed root ID for this poll only

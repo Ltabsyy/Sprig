@@ -104,7 +104,9 @@ Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate,o
     loadSettings();
     options.legacy.reset();
     if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
-    for(auto& path:o.folders) library.add(path);
+    // Snapshot automation cannot interact with the folder choice dialog.
+    if(o.snapshot.empty()) library.inspect(o.folders);
+    else library.addBatch(o.folders,Subfolders::Include);
     receive(o.files);
     if(active>=0) tab().info=o.properties;
 }
@@ -160,13 +162,43 @@ void Sprig::pick(bool folder){
     else if(r.status==eui::platform::FileDialogStatus::Failed) notice("系统选择器不可用，可以直接拖入文件或文件夹。");
 }
 void Sprig::receive(vector<string> paths){
+    vector<string> folders;
     for(auto& path:paths){
         std::error_code ec;
         auto file=fs::absolute(fs::u8path(path),ec).lexically_normal();
-        if(!ec && fs::is_directory(file,ec)) {library.add(file.u8string()); continue;}
+        if(!ec && fs::is_directory(file,ec)) {folders.push_back(file.u8string()); continue;}
         if(!ec && fs::is_regular_file(file,ec)) open({file.u8string()});
         else notice("无法访问所选路径");
     }
+    if(options.snapshot.empty()) library.inspect(std::move(folders));
+    else library.addBatch(std::move(folders),Subfolders::Include);
+}
+void Sprig::finishImport(bool accept){
+    if(modal!=Modal::AddAlbum || library.choices.empty()) return;
+    auto& batch=library.choices.front();
+    if(accept && applyRemaining){
+        vector<string> selected;
+        selected.swap(batch);
+        if(importMode==Subfolders::Include){
+            // Keep conflicting folders in the dialog for a different choice.
+            auto conflict=std::stable_partition(selected.begin(),selected.end(),[this](const string& path){
+                return !Folder{0,path}.hasAlbumBelow(library.folders());
+            });
+            batch.assign(conflict,selected.end());
+            selected.erase(conflict,selected.end());
+        }
+        library.addBatch(std::move(selected),importMode);
+    }else{
+        if(accept) library.add(std::move(batch.front()),importMode);
+        batch.erase(batch.begin());
+    }
+    if(batch.empty()) library.choices.pop_front();
+    modal=Modal::None;
+    app::requestUpdate();
+}
+void Sprig::dismissDialog(){
+    if(modal==Modal::AddAlbum) finishImport(false);
+    else {modal=Modal::None;after={};}
 }
 void Sprig::open(Tab item){
     SPRIG_LOG("viewer.open album=%d index=%d",int(bool(item.list)),item.index);
@@ -264,7 +296,16 @@ void Sprig::key(const eui::KeyEvent& e){
     auto k=e.key; bool ctrl=e.modifiers.shortcut(), shift=e.modifiers.shift;
     if((k==K::Escape || k==K::F11) && e.action==core::KeyAction::Repeat) return;
     if(modal!=Modal::None){
-        if(k==K::Escape){modal=Modal::None; after={};}
+        if(k==K::Escape) dismissDialog();
+        else if(modal==Modal::AddAlbum && e.action==core::KeyAction::Press){
+            if(k==K::Enter) finishImport(true);
+            if(k==K::Up || k==K::Down){
+                const int step=k==K::Up?2:1;
+                importMode=Subfolders((int(importMode)+step)%3);
+                if(importConflict && importMode==Subfolders::Include)
+                    importMode=k==K::Up?Subfolders::Separate:Subfolders::Ignore;
+            }
+        }
         app::requestUpdate(); return;
     }
     if(!ctrl && k==K::F11){

@@ -9,7 +9,9 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -64,6 +66,18 @@ struct Statement {
         return s ? reinterpret_cast<const char*>(s) : "";
     }
     std::int64_t number(int col) const { return sqlite3_column_int64(stmt, col); }
+};
+
+// Match canonical paths with the same case rules as the scanner, including
+// when an existing album is reached through a differently cased parent.
+struct PathLess {
+    bool operator()(const fs::path& a, const fs::path& b) const {
+#ifdef _WIN32
+        return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+#else
+        return a < b;
+#endif
+    }
 };
 
 bool contains(const fs::path& parent, const fs::path& child) {
@@ -146,8 +160,20 @@ struct Scan {
     std::vector<fs::path> dirs;
     fs::directory_iterator current;
     std::unordered_map<std::string, FileStamp> previous;
-    bool incomplete = false, first = true;
-    Clock::time_point lastProgress = Clock::now(), lastResults = lastProgress;
+    bool incomplete = false, first = true, recursive = true;
+};
+
+// Both the shallow prompt check and the one-time recursive import run in
+// small slices, so filters, pause and shutdown still work on large trees.
+struct Discovery {
+    bool separate;
+    std::vector<fs::path> dirs;
+    fs::path dir;
+    fs::directory_iterator current;
+    std::vector<std::string> found;
+    bool hasImage = false, incomplete = false;
+    int checked = 0;
+    Clock::time_point progress = Clock::now();
 };
 
 // Keep directory monitoring bounded even when a user imports an entire disk.
@@ -159,9 +185,9 @@ struct Watch {
 #ifdef _WIN32
     HANDLE changes = INVALID_HANDLE_VALUE;
     ~Watch() { if (changes != INVALID_HANDLE_VALUE) FindCloseChangeNotification(changes); }
-    void start(const fs::path& root, const fs::path& profile) {
+    void start(const fs::path& root, const fs::path& profile, bool recursive) {
         if (!contains(root, profile))
-            changes = FindFirstChangeNotificationW(root.c_str(), TRUE,
+            changes = FindFirstChangeNotificationW(root.c_str(), recursive,
                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
                 FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
     }
@@ -225,7 +251,7 @@ void trim(std::string& value) {
     value.erase(value.find_last_not_of(spaces) + 1);
 }
 
-enum class Op { Add, SetAlbumName, Remove, Refresh, Pause, Favorite, Filter };
+enum class Op { Add, Inspect, SetRecursive, SetAlbumName, Remove, Refresh, Pause, Favorite, Filter };
 struct Request {
     Op op;
     std::string value;
@@ -233,12 +259,20 @@ struct Request {
     bool flag = false;
     std::uint64_t serial = 0;
     Order order;
+    Subfolders mode = Subfolders::Include;
+    std::vector<std::string> paths;
 };
 } // namespace
 
 std::string Folder::folderName() const {
     auto leaf = fs::u8path(path).filename().u8string();
     return leaf.empty() ? path : leaf;
+}
+bool Folder::hasAlbumBelow(const std::vector<Folder>& folders) const {
+    const auto dir = fs::u8path(path);
+    for (const auto& f : folders)
+        if (f.id != id && contains(dir, fs::u8path(f.path))) return true;
+    return false;
 }
 
 struct Library::Worker {
@@ -252,19 +286,24 @@ struct Library::Worker {
     struct Snapshot {
         std::shared_ptr<const Photos> rows;
         std::vector<Folder> roots;
+        std::deque<std::vector<std::string>> choices;
         std::string notice;
         std::uint64_t serial = 0;
         int added = 0, scanned = 0;
-        bool busy = false, paused = false;
+        bool busy = false, paused = false, discovering = false;
     };
     std::unique_ptr<Snapshot> pending;
 
     // Only touched from the index thread.
     sqlite3* db = nullptr;
     std::vector<Folder> folders;
+    std::map<fs::path, int, PathLess> albumIds;
     std::deque<int> queued;
+    std::deque<Discovery> discoveries;
     std::unordered_map<int, Watch> watches;
     std::unique_ptr<Scan> scan;
+    Clock::time_point lastProgress{}, lastResults{};
+    int completedPhotos = 0;
     std::shared_ptr<const Photos> visible;
     Request filter{Op::Filter, {}};
     bool paused = false, dirty = true;
@@ -296,18 +335,21 @@ struct Library::Worker {
         }
         cv.notify_one();
     }
-    void publish(std::string notice = {}, int added = 0) {
+    void publish(std::string notice = {}, int added = 0, std::vector<std::string> choices = {}) {
         {
             std::lock_guard lock(mutex);
             if (!pending) pending = std::make_unique<Snapshot>();
             pending->rows = visible;
             pending->serial = filter.serial;
             pending->roots = folders;
-            pending->busy = scan || !queued.empty();
+            pending->busy = scan || !queued.empty() || !discoveries.empty();
             pending->paused = paused;
-            pending->scanned = scan ? scan->scanned : 0;
+            pending->discovering = !discoveries.empty();
+            pending->scanned = pending->discovering ? discoveries.front().checked
+                : completedPhotos + (scan ? scan->scanned : 0);
             if (!notice.empty()) pending->notice = std::move(notice);
             if (added) pending->added = added;
+            if (!choices.empty()) pending->choices.push_back(std::move(choices));
         }
         if (wake) wake();
     }
@@ -360,13 +402,20 @@ struct Library::Worker {
              "CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL);"
              "CREATE TABLE IF NOT EXISTS album_names(root INTEGER PRIMARY KEY REFERENCES roots(id) ON DELETE CASCADE,"
              "name TEXT NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS local_albums(root INTEGER PRIMARY KEY REFERENCES roots(id) ON DELETE CASCADE);"
+             "CREATE TABLE IF NOT EXISTS excluded_stars(path TEXT PRIMARY KEY,root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE);"
              "CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY,root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,"
              "modified INTEGER NOT NULL,bytes INTEGER NOT NULL,day TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0);"
              "CREATE INDEX IF NOT EXISTS by_root ON photos(root);"
-             "CREATE INDEX IF NOT EXISTS by_modified ON photos(modified DESC,path)");
+             "CREATE INDEX IF NOT EXISTS by_modified ON photos(modified DESC,path);"
+             "CREATE TRIGGER IF NOT EXISTS restore_excluded_star AFTER INSERT ON photos "
+             "WHEN EXISTS(SELECT 1 FROM excluded_stars WHERE path=NEW.path) BEGIN "
+             "UPDATE photos SET favorite=1 WHERE path=NEW.path;"
+             "DELETE FROM excluded_stars WHERE path=NEW.path; END");
         if (legacy) { importPrevious(); legacy.reset(); }
-        Statement roots(db, "SELECT id,path,name FROM roots LEFT JOIN album_names ON root=id ORDER BY id");
-        while (roots.next()) addRoot(int(roots.number(0)), roots.text(1), roots.text(2));
+        Statement roots(db, "SELECT id,path,name,local_albums.root IS NULL FROM roots "
+                            "LEFT JOIN album_names ON album_names.root=id LEFT JOIN local_albums ON local_albums.root=id ORDER BY id");
+        while (roots.next()) addRoot(int(roots.number(0)), roots.text(1), roots.text(2), roots.number(3)!=0);
         reload();
         publish();
     }
@@ -403,13 +452,20 @@ struct Library::Worker {
     void schedule(int id) {
         if (std::find(queued.begin(), queued.end(), id) == queued.end()) queued.push_back(id);
     }
-    void addRoot(int id, const std::string& path, const std::string& name = {}) {
-        folders.push_back({id, path, name});
+    void addRoot(int id, const std::string& path, const std::string& name, bool recursive) {
+        albumIds.emplace(fs::u8path(path), id);
+        folders.push_back({id, path, name, false, recursive});
         if (name.empty()) folders.back().name = folders.back().folderName();
-        schedule(id);
+        queued.push_back(id);
+    }
+    // Roots are read in id order and new SQLite ids are monotonically increasing.
+    auto findAlbum(int id) {
+        auto it = std::lower_bound(folders.begin(), folders.end(), id,
+            [](const Folder& f, int value){ return f.id < value; });
+        return it != folders.end() && it->id == id ? it : folders.end();
     }
     void setAlbumName(int id, const std::string& name) {
-        auto folder = std::find_if(folders.begin(), folders.end(), [id](const Folder& f){ return f.id == id; });
+        auto folder = findAlbum(id);
         if (folder == folders.end()) return;
         const auto original = folder->folderName();
         const bool reset = name.empty() || name == original;
@@ -425,28 +481,176 @@ struct Library::Worker {
         // A rename only affects the visible photo list during a search.
         if (!filter.value.empty()) dirty = true;
     }
-    void add(const std::string& path) {
-        Error ec;
-        auto root = fs::canonical(fs::u8path(path), ec);
-        if (ec || !fs::is_directory(root, ec)) return publish("文件夹不可访问，请检查权限或连接。");
-        if (contains(profile, root))
-            return publish("不能将枝头的数据目录添加到相册。");
-        for (const auto& f : folders) {
-            const auto other = fs::u8path(f.path);
-            if (contains(other, root)) return publish("已在索引范围内 · " + f.name, f.id);
-            if (contains(root, other)) return publish("请先从相册移除重叠的子文件夹。");
-        }
+    int insertAlbum(const std::string& path, bool recursive) {
         Statement q(db, "INSERT INTO roots(path) VALUES(?)");
-        q.bind(1, root.u8string());
+        q.bind(1, path);
         q.next();
         const int id = int(sqlite3_last_insert_rowid(db));
-        addRoot(id, root.u8string());
+        if (!recursive) {
+            Statement local(db, "INSERT INTO local_albums(root) VALUES(?)");
+            local.bind(1, id);
+            local.next();
+        }
+        addRoot(id, path, {}, recursive);
+        return id;
+    }
+    void setRecursive(int id, bool recursive) {
+        auto it = findAlbum(id);
+        if (it == folders.end() || it->recursive == recursive) return;
+        if (recursive && it->hasAlbumBelow(folders))
+            return publish("子文件夹已独立成册，无法合并扫描。");
+        if (scan && scan->id == id) scan.reset();
+        watches.erase(id);
+        exec("BEGIN IMMEDIATE");
+        Statement scope(db, recursive ? "DELETE FROM local_albums WHERE root=?"
+                                      : "INSERT INTO local_albums(root) VALUES(?)");
+        scope.bind(1, id);
+        scope.next();
+        if (!recursive) {
+            // Narrow the index even when the disk is offline. Preserve stars
+            // until the path is indexed again, possibly by an independent album.
+            auto prefix = it->path;
+            const std::string sep(1, char(fs::path::preferred_separator));
+            if (prefix.back() != sep.front()) prefix += sep;
+            Statement save(db, "INSERT OR REPLACE INTO excluded_stars(path,root) SELECT path,root FROM photos "
+                               "WHERE root=? AND favorite=1 AND instr(substr(path,length(?)+1),?)>0");
+            Statement remove(db, "DELETE FROM photos WHERE root=? AND instr(substr(path,length(?)+1),?)>0");
+            for (auto q : {&save, &remove}) {
+                q->bind(1, id);
+                q->bind(2, prefix);
+                q->bind(3, sep);
+                q->next();
+            }
+            dirty = true;
+        }
+        exec("COMMIT");
+        it->recursive = recursive;
+        schedule(id);
+    }
+    fs::path checkedRoot(const std::string& path) {
+        Error ec;
+        auto root = fs::canonical(fs::u8path(path), ec);
+        if (ec || !fs::is_directory(root, ec)) {
+            publish("文件夹不可访问，请检查权限或连接。");
+            return {};
+        }
+        if (contains(profile, root)) {
+            publish("不能将枝头的数据目录添加到相册。");
+            return {};
+        }
+        return root;
+    }
+    // Only an album which includes descendants owns an entire subtree.
+    int coveredBy(fs::path dir, bool matchLocal) {
+        for (;;) {
+            const auto it = albumIds.find(dir);
+            if (it != albumIds.end() && (matchLocal || findAlbum(it->second)->recursive))
+                return it->second;
+            if (!dir.has_relative_path()) return 0;
+            dir = dir.parent_path();
+            matchLocal = false;
+        }
+    }
+    void add(const std::string& path, bool recursive) {
+        auto root = checkedRoot(path);
+        if (root.empty()) return;
+        if (int existing = coveredBy(root, true))
+            return publish("已在索引范围内 · " + findAlbum(existing)->name, existing);
+        if (recursive && Folder{0, root.u8string()}.hasAlbumBelow(folders))
+            return publish("子文件夹已独立成册，请选择仅当前文件夹或分别创建相册。");
+        exec("BEGIN IMMEDIATE");
+        const int id = insertAlbum(root.u8string(), recursive);
+        exec("COMMIT");
         publish({}, id);
+    }
+    void startDiscovery(const std::vector<std::string>& paths, bool separate) {
+        Discovery d{separate};
+        std::set<fs::path, PathLess> seen;
+        for (auto i = paths.rbegin(); i != paths.rend(); ++i) {
+            auto dir = checkedRoot(*i);
+            if (!dir.empty() && seen.insert(dir).second) d.dirs.push_back(std::move(dir));
+        }
+        if (!d.dirs.empty()) discoveries.push_back(std::move(d));
+        publish();
+    }
+    void finishDiscovery() {
+        auto d = std::move(discoveries.front());
+        discoveries.pop_front();
+        if (!d.separate)
+            return publish(d.incomplete ? "部分文件夹无法读取，已跳过。" : "", 0, std::move(d.found));
+
+        // New local albums have no parent link. Recheck ownership at commit
+        // time since scopes may have changed while we traversed the tree.
+        std::sort(d.found.begin(), d.found.end());
+        const auto before = folders.size();
+        exec("BEGIN IMMEDIATE");
+        for (const auto& path : d.found)
+            if (!coveredBy(fs::u8path(path), true)) insertAlbum(path, false);
+        exec("COMMIT");
+        const auto count = folders.size() - before;
+        auto message = count ? "已创建 " + std::to_string(count) + " 个独立相册"
+                             : "没有找到可新建相册的图片目录";
+        if (d.incomplete) message += "，部分目录无法读取";
+        publish(message, count ? folders[before].id : 0);
+    }
+    void discover() {
+        auto& d = discoveries.front();
+        const auto start = Clock::now();
+        for (int n = 0; n < 1024 && Clock::now()-start < 30ms; ++n) {
+            Error ec;
+            if (d.current == fs::directory_iterator{}) {
+                if (d.dirs.empty()) return finishDiscovery();
+                d.dir = std::move(d.dirs.back());
+                d.dirs.pop_back();
+                d.hasImage = false;
+                ++d.checked;
+                if (int id = coveredBy(d.dir, false)) {
+                    if (!d.separate) publish("已在索引范围内 · " + findAlbum(id)->name, id);
+                    continue;
+                }
+                d.current = fs::directory_iterator(d.dir, ec);
+                if (ec) { d.incomplete = true; continue; }
+            }
+            if (d.current != fs::directory_iterator{}) {
+                // Once we only need directories, use the entry's cached type
+                // to avoid a metadata query for every photo in a flat folder.
+                auto kind = Kind::Skip;
+                FileStamp stamp{};
+                if ((d.separate && !d.hasImage) || !fs::is_regular_file(d.current->symlink_status(ec)))
+                    kind = classify(d.current->path(), stamp);
+                if (kind == Kind::Directory && !contains(profile, d.current->path())) {
+                    if (d.separate) d.dirs.push_back(d.current->path());
+                    else {
+                        d.found.push_back(d.dir.u8string());
+                        d.current = {};
+                        continue;
+                    }
+                } else if (kind == Kind::Image) d.hasImage = true;
+                else if (kind == Kind::Failed) d.incomplete = true;
+                d.current.increment(ec);
+                if (ec) d.incomplete = true;
+            }
+            if (d.current == fs::directory_iterator{} && !ec) {
+                if (!d.separate) add(d.dir.u8string(), true);
+                else if (d.hasImage) d.found.push_back(d.dir.u8string());
+            }
+        }
+        if (Clock::now()-d.progress > 150ms) {
+            d.progress = Clock::now();
+            publish();
+        }
     }
     void handle(Request cmd) {
         switch (cmd.op) {
         case Op::Add:
-            return add(cmd.value);
+            if (cmd.mode == Subfolders::Separate) return startDiscovery(cmd.paths, true);
+            for (const auto& path : cmd.paths) add(path, cmd.mode == Subfolders::Include);
+            return;
+        case Op::Inspect:
+            return startDiscovery(cmd.paths, false);
+        case Op::SetRecursive:
+            setRecursive(cmd.id, cmd.flag);
+            break;
         case Op::SetAlbumName:
             setAlbumName(cmd.id, cmd.value);
             break;
@@ -457,8 +661,10 @@ struct Library::Worker {
             if (scan && scan->id == cmd.id) scan.reset();
             watches.erase(cmd.id);
             queued.erase(std::remove(queued.begin(), queued.end(), cmd.id), queued.end());
-            folders.erase(std::remove_if(folders.begin(), folders.end(),
-                [&](const auto& f){ return f.id == cmd.id; }), folders.end());
+            if (auto folder = findAlbum(cmd.id); folder != folders.end()) {
+                albumIds.erase(fs::u8path(folder->path));
+                folders.erase(folder);
+            }
             if (filter.id == cmd.id) filter.id = 0;
             dirty = true;
             break;
@@ -491,21 +697,37 @@ struct Library::Worker {
         s.id = queued.front();
         SPRIG_LOG("scan.begin id=%d",s.id);
         queued.pop_front();
-        for (const auto& f : folders) if (f.id == s.id) s.root = fs::u8path(f.path);
+        const auto folder = findAlbum(s.id);
+        s.root = fs::u8path(folder->path);
+        s.recursive = folder->recursive;
         s.dirs.push_back(s.root);
         watches.erase(s.id);
 #ifdef _WIN32
-        watches[s.id].start(s.root, profile);
+        watches[s.id].start(s.root, profile, s.recursive);
 #endif
         Statement q(db, "SELECT path,modified,bytes FROM photos WHERE root=?");
         q.bind(1, s.id);
         while (q.next()) s.previous.emplace(q.text(0), FileStamp{q.number(1), q.number(2)});
     }
+    // Throttle across root boundaries as well as within a large folder. A
+    // batch of small albums should not rebuild the entire grid for each one.
+    void scanProgress(bool force, bool incomplete = false) {
+        const auto now = Clock::now();
+        const bool results = dirty && (force || now - lastResults >= 350ms);
+        if (results) {
+            reload();
+            lastResults = Clock::now();
+        }
+        if (force || results || now - lastProgress >= 150ms) {
+            publish(incomplete ? "部分目录无法读取，已保留上次索引。" : "");
+            lastProgress = Clock::now();
+        }
+    }
     void finish() {
         auto& s = *scan;
         Error ec;
         const bool online = fs::is_directory(s.root, ec);
-        for (auto& f : folders) if (f.id == s.id) f.offline = !online;
+        findAlbum(s.id)->offline = !online;
         // A failed or interrupted walk cannot prove any files have disappeared.
         if (online && !s.incomplete && !s.previous.empty()) {
             exec("BEGIN IMMEDIATE");
@@ -516,13 +738,15 @@ struct Library::Worker {
                 del.next();
             }
             exec("COMMIT");
-            dirty = true;
+            if (!filter.id || filter.id == s.id) dirty = true;
         }
-        const bool incomplete = s.incomplete;
+        const bool incomplete = s.incomplete && online;
+        const bool force = queued.empty() || incomplete || filter.id == s.id;
+        completedPhotos += s.scanned;
         SPRIG_LOG("scan.end id=%d files=%d online=%d incomplete=%d",s.id,s.scanned,int(online),int(incomplete));
         scan.reset();
-        reload();
-        publish(incomplete && online ? "部分目录无法读取，已保留上次索引。" : "");
+        if (queued.empty()) completedPhotos = 0;
+        scanProgress(force, incomplete);
     }
     void tick() {
         if (!scan) begin();
@@ -548,7 +772,7 @@ struct Library::Worker {
             case Kind::Failed: s.incomplete = true; break;
             case Kind::Skip: break;
             case Kind::Directory:
-                if (!contains(profile, path))
+                if (s.recursive && !contains(profile, path))
                     s.dirs.push_back(std::move(path));
                 break;
             case Kind::Image: {
@@ -575,20 +799,11 @@ struct Library::Worker {
                 upsert.next();
             }
             exec("COMMIT");
-            dirty = true;
+            if (!filter.id || filter.id == s.id) dirty = true;
         }
         if (s.dirs.empty() && s.current == fs::directory_iterator{}) return finish();
-        const auto now = Clock::now();
-        const bool publishBatch = dirty && (s.first || now - s.lastResults >= 500ms);
-        if (publishBatch) {
-            reload();
-            s.lastResults = Clock::now();
-            s.first = false;
-        }
-        if (publishBatch || now - s.lastProgress >= 150ms) {
-            publish();
-            s.lastProgress = now;
-        }
+        s.first = false;
+        scanProgress(false);
     }
     void monitor() {
         for (const auto& f : folders) {
@@ -607,7 +822,7 @@ struct Library::Worker {
                 bool quit, timedOut = false;
                 {
                     std::unique_lock lock(mutex);
-                    if (paused || (!scan && queued.empty())) {
+                    if (paused || (!scan && queued.empty() && discoveries.empty())) {
                         auto changed = [&]{ return stop || !requests.empty(); };
                         if (paused || folders.empty()) cv.wait(lock, changed);
                         else timedOut = !cv.wait_for(lock, 1200ms, changed);
@@ -618,12 +833,14 @@ struct Library::Worker {
                 for (auto& cmd : batch) handle(std::move(cmd));
                 if (quit) break;
                 if (timedOut) monitor();
-                if (!paused && (scan || !queued.empty())) tick();
+                if (!paused && !discoveries.empty()) discover();
+                else if (!paused && (scan || !queued.empty())) tick();
             }
         } catch (const std::exception& error) {
             SPRIG_LOG("index.error sqlite=%d",db?sqlite3_extended_errcode(db):-1);
             scan.reset();
             queued.clear();
+            discoveries.clear();
             publish(std::string("索引无法读写，请检查权限与磁盘空间并重启。") + error.what());
         }
         if (db) {
@@ -653,14 +870,32 @@ bool Library::poll() {
         ++revision;
     }
     folders_ = std::move(update->roots);
+    for (auto& batch : update->choices) choices.push_back(std::move(batch));
     message = std::move(update->notice);
     added = update->added;
     scanned = update->scanned;
     busy = update->busy;
     paused = update->paused;
+    discovering = update->discovering;
     return true;
 }
-void Library::add(std::string path) { if (!path.empty()) worker_->post({Op::Add, std::move(path)}); }
+void Library::inspect(std::vector<std::string> paths) {
+    if (paths.empty()) return;
+    Request cmd{Op::Inspect, {}};
+    cmd.paths = std::move(paths);
+    worker_->post(std::move(cmd));
+}
+void Library::add(std::string path, Subfolders mode) {
+    if (!path.empty()) addBatch({std::move(path)}, mode);
+}
+void Library::addBatch(std::vector<std::string> paths, Subfolders mode) {
+    if (paths.empty()) return;
+    Request cmd{Op::Add, {}};
+    cmd.paths = std::move(paths);
+    cmd.mode = mode;
+    worker_->post(std::move(cmd));
+}
+void Library::setRecursive(int id, bool recursive) { worker_->post({Op::SetRecursive, {}, id, recursive}); }
 void Library::setAlbumName(int id, std::string name) {
     trim(name);
     worker_->post({Op::SetAlbumName, std::move(name), id});

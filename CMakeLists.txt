@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
-project(Sprig VERSION 0.7.9 LANGUAGES C CXX)
+project(Sprig VERSION 0.8.0 LANGUAGES C CXX)
 option(SPRIG_ENABLE_LOGGING "Write live session diagnostics under SprigData/logs" OFF)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

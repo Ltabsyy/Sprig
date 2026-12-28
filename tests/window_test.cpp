@@ -198,8 +198,14 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     if(now()-started>31) return fail("timeout");
     if(!a.library.ready || a.library.busy || a.library.revision<a.filterRevision) return 0;
     if(stage==0){
-        // A previous interrupted run can leave the fixture profile collapsed.
-        if(a.prefs.collapsed || a.prefs.railWidth!=240){a.prefs.collapsed=false;a.prefs.railWidth=240;return 0;}
+        // Start with the application defaults even when reusing a test profile.
+        static bool initialized=false;
+        if(!initialized){
+            initialized=true;
+            a.prefs={};
+            a.applyFilter();
+            return 0;
+        }
         if(a.library.photos().empty() || a.images.busy()) return 0;
         if(humanSize(1024)!="1.0 KiB" || humanSize(1048576)!="1.00 MiB" ||
            humanSize(1572864)!="1.50 MiB" || humanSize(1350000)!="1.29 MiB")
@@ -308,6 +314,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.library.photos().empty() || a.library.photos()[0].favorite==favorite) return 0;
         if(!click("settings")) return fail("settings");
     }else if(stage==8){
+        if(a.grid.grouped || ui.find("date.0") || ui.find("axis") || ui.find("thumb.0.name"))
+            return fail("default album display");
         if(!click("group") || !click("timeline") || !click("names")) return fail("preferences");
         press(Key::Escape);
         if(!clickHeart()) return fail("thumbnail favorite action");
@@ -322,7 +330,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto edge=32*a.dpi;
         ui.find("thumb.0")->onRelease(e,{0,0,edge,edge});
         if(a.active<0) return fail("center of a 32 px tile must open, not favorite");
-        a.prefs.grouped=true; a.prefs.timeline=true; a.changeTile(198);
+        a.changeTile(198);
         press(Key::Escape);
     }else if(stage==10){
         if(!a.grid.grouped || !ui.find("axis") || !ui.find("date.0")) return fail("date view");

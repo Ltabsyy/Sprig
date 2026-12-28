@@ -39,9 +39,10 @@ int main(){
 
     Preferences opts;
     assert(!opts.load(expected) && opts.railWidth==240);
+    assert(!opts.showNames && !opts.grouped && !opts.timeline);
     opts.collapsed=true;
     opts.railWidth=306;
-    opts.showNames=opts.dark=true;
+    opts.showNames=opts.grouped=opts.timeline=opts.dark=true;
     constexpr std::uint64_t pathKey=0xfedcba9876543210ULL;
     opts.position(17,false)={8,pathKey,.33333334f};
     opts.order={SortKey::Name,true};
@@ -55,6 +56,7 @@ int main(){
     assert(createProfileDirectory(portable)==expected.u8string());
     Preferences restored;
     assert(restored.load(expected) && restored.tile==88 && restored.showNames && restored.dark);
+    assert(restored.grouped && restored.timeline);
     assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed && restored.railWidth==306);
     assert(restored.position(17,false).offset==-.6875f);
     assert(restored.position(0,true).index==11 && restored.position(0,false).index==18);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "codec.hpp"
+#include "diagnostics.hpp"
 #include "resample.hpp"
 #include "exif.hpp"
 
@@ -246,27 +247,45 @@ template<class T> struct ComPtr {
     T* operator->() const { return p; }
 };
 
-struct Factory {
+#endif
+} // namespace
+
+struct Decoder::Backend {
+#ifdef SPRIG_WIC
     HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     ComPtr<IWICImagingFactory> wic;
-    Factory() {
+    Backend() {
         if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE)
             CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                              IID_PPV_ARGS(&wic.p));
+        SPRIG_LOG("wic.init com=0x%08lx ready=%d",static_cast<unsigned long>(init),int(wic.p != nullptr));
     }
-    ~Factory() {
-        if (wic.p) { wic.p->Release(); wic.p = nullptr; }
-        if (SUCCEEDED(init)) CoUninitialize();
+    ~Backend() {
+        if (wic.p) {
+            SPRIG_LOG("wic.release.begin");
+            wic.p->Release();
+            wic.p = nullptr;
+            SPRIG_LOG("wic.release.end");
+        }
+        if (SUCCEEDED(init)) {
+            SPRIG_LOG("com.uninitialize.begin");
+            CoUninitialize();
+            SPRIG_LOG("com.uninitialize.end");
+        }
     }
+#endif
+    Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview);
 };
 
-Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview) {
-    thread_local Factory factory;
-    auto* wic = factory.wic.p;
+Decoder::Decoder() = default;
+Decoder::~Decoder() = default;
+
+#ifdef SPRIG_WIC
+Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview) {
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     UINT iw = 0, ih = 0;
-    if (!wic || FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+    if (!wic.p || FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
             WICDecodeMetadataCacheOnDemand, &decoder.p)) ||
         FAILED(decoder->GetFrame(0, &frame.p)) ||
         FAILED(frame->GetSize(&iw, &ih)) || !fits(int(iw), int(ih), 200000000)) return {};
@@ -347,7 +366,7 @@ Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square,
     return read(rgba.p);
 }
 #else
-Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool*) {
+Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool*) {
     auto bytes = readFile(path, maxFileSize);
     if (bytes.empty()) return {};
     const auto n = int(bytes.size());
@@ -362,13 +381,13 @@ Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square,
 }
 #endif
 
-std::string extension(const fs::path& path) {
+static std::string extension(const fs::path& path) {
     auto ext = path.extension().u8string();
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return ext;
 }
-Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool display, bool square,
-                  bool* preview = nullptr) {
+Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool display, bool square,
+                           bool* preview) {
     if (info) *info = {};
     try {
         const auto file = fs::u8path(path);
@@ -385,7 +404,8 @@ Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool d
         }
         else if (ext == ".gif") bitmap = readGif(file, maxEdge, details, info && display, square);
         else {
-            bitmap = readRaster(file, maxEdge, details, square, preview);
+            if (!backend) backend = std::make_unique<Backend>();
+            bitmap = backend->readRaster(file, maxEdge, details, square, preview);
             if (bitmap) {
                 const auto tag = readOrientation(path);
                 if (tag >= 2 && tag <= 8) {
@@ -401,13 +421,11 @@ Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool d
     }
 }
 
-} // namespace
-
-Bitmap decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay) {
+Bitmap Decoder::decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay) {
     return decodeImpl(path, maxEdge, info, forDisplay, false);
 }
 
-Bitmap decodeThumbnail(const std::string& path, int edge, bool* preview) {
+Bitmap Decoder::thumbnail(const std::string& path, int edge, bool* preview) {
     if (preview) *preview = false;
     if (edge < 1 || edge > 4096) return {};
     auto tile = decodeImpl(path, edge, nullptr, false, true, preview);
@@ -416,6 +434,14 @@ Bitmap decodeThumbnail(const std::string& path, int edge, bool* preview) {
         return decodeImpl(path, edge, nullptr, false, true);
     }
     return tile;
+}
+
+Bitmap decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay) {
+    return Decoder{}.decode(path, maxEdge, info, forDisplay);
+}
+
+Bitmap decodeThumbnail(const std::string& path, int edge, bool* preview) {
+    return Decoder{}.thumbnail(path, edge, preview);
 }
 
 Bitmap renderIcon(std::string svg, int pixels) {

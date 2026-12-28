@@ -12,8 +12,34 @@
 #include <random>
 #include <thread>
 
+#if defined(_WIN32) && !defined(SPRIG_TEST_PORTABLE_CODEC)
+#include <objbase.h>
+#endif
+
 namespace fs = std::filesystem;
 using namespace sprig;
+
+static void testDecoderLifetime(const std::string& path) {
+    std::thread workers[4];
+    for (auto& worker : workers) worker = std::thread([&] {
+        {
+            Decoder decoder;
+            assert(decoder.thumbnail(path, 72));
+            assert(decoder.decode(path, 256));
+        }
+#if defined(_WIN32) && !defined(SPRIG_TEST_PORTABLE_CODEC)
+        // Checking join alone misses exceptions swallowed during thread detach.
+        // A surviving WIC apartment would prevent switching to STA here.
+        assert(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED) == S_OK);
+        assert(decodeThumbnail(path, 72));
+        // A one-shot decode must leave the caller's COM initialization intact.
+        assert(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED) == S_FALSE);
+        CoUninitialize();
+        CoUninitialize();
+#endif
+    });
+    for (auto& worker : workers) worker.join();
+}
 
 static void testFiltering(const fs::path& path) {
     // Several sequential WIC reads and a non-integral reduction. Opaque
@@ -126,6 +152,7 @@ int main(int argc, char** argv) {
     testFiltering(path);
     const auto input = dir / fs::u8path("图 片.JPG");
     fs::copy_file(fs::u8path(argv[1]), input);
+    testDecoderLifetime(input.u8string());
     DecodeInfo info;
     auto thumb = decode(input.u8string(), 120, &info);
     assert(thumb && thumb.width == 80 && thumb.height == 120);
@@ -135,8 +162,8 @@ int main(int argc, char** argv) {
     auto square = decodeThumbnail(input.u8string(), 300);
     assert(square && square.width == 300 && square.height == 300);
     bool previewOnly = true;
-    auto small = decodeThumbnail(input.u8string(), 300, &previewOnly);
-    assert(!previewOnly && small.rgba==square.rgba);
+    auto smallTile = decodeThumbnail(input.u8string(), 300, &previewOnly);
+    assert(!previewOnly && smallTile.rgba==square.rgba);
     auto native = decodeThumbnail(input.u8string(), 512);
     assert(native && native.width == 320 && native.height == 320);
     assert(std::equal(native.rgba.begin(), native.rgba.end(), full.rgba.begin()+80*320*4));

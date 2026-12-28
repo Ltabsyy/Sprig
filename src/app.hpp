@@ -60,6 +60,7 @@ struct Tab {
     float zoom=1, dx=0, dy=0;
     bool info=false;
     double previewUntil=0;
+    double galleryOffset=0; // Fractional thumbnail steps from the selected photo.
     void reset(){ zoom=1; dx=dy=0; previewUntil=0; }
 };
 struct Options {
@@ -119,7 +120,8 @@ struct Sprig {
     void tabsBar(Ui&);
     void viewerActions(Ui&,float y,float right);
     void canvas(Ui&,float w,float h,float top);
-    void properties(Ui&,float panel);
+    void properties(Ui&,float panel,float h);
+    void gallery(Ui&,float top,float h);
     void tools(Ui&,float footerY,float right);
     void welcome(Ui&,bool files);
     void notice(string);
@@ -143,7 +145,7 @@ struct Sprig {
     void open(Tab tab);
     void activate(int n);
     void closeTab(int n);
-    void step(int dir);
+    void selectPhoto(int index);
     void favorite();
     bool isFavorite() const;
     void check(Action next);

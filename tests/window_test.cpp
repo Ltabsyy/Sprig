@@ -144,6 +144,18 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto l=ui.find(left),r=ui.find(right);
         return l && r && l->x+l->width.value<=r->x;
     };
+    auto galleryAt=[&](int index,float stepsFromCenter=0){
+        const auto id="gallery."+to_string(index);
+        auto strip=ui.find("gallery.strip"),tile=ui.find(id);
+        if(!strip || !strip->clip || !tile) return false;
+        const float center=strip->x+tile->x+tile->width.value/2;
+        const float expected=(a.rail+a.width)/2+stepsFromCenter*(tile->width.value+8);
+        auto outline=ui.find(id+".outline");
+        if(index==a.tab().index){
+            if(!outline || std::abs(strip->x+outline->x+outline->width.value/2-expected)>.01f) return false;
+        }else if(outline) return false;
+        return std::abs(center-expected)<.01f;
+    };
     auto fullscreenFits=[&]{
         if(!a.frame.fullscreen() || !glfwGetWindowMonitor(glfwGetCurrentContext())) return false;
         int w=0,h=0;
@@ -304,7 +316,11 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==12){
         if(!ui.find("about.license") || ui.find("about.license")->text.find("MIT")==string::npos)
             return fail("license");
-        if(!ui.find("about.name") || ui.find("about.name")->text!=string("枝头 Sprig  ")+sprig::version ||
+        auto expectedName=string("枝头 Sprig  ")+sprig::version;
+#ifdef SPRIG_ENABLE_LOGGING
+        expectedName+="  ·  日志版";
+#endif
+        if(!ui.find("about.name") || ui.find("about.name")->text!=expectedName ||
            !ui.find("link.title") || ui.find("link.title")->text!="github.com/Ltabsyy/Sprig" ||
            !ui.find("link") || !ui.find("link")->onClick) return fail("settings version and repository");
         if(std::getenv("SPRIG_TEST_SHOTS") && now()-stageStarted<.15) return 0;
@@ -358,8 +374,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
            photo->gpuImage->descriptor().height!=std::lround(photo->height.value*a.dpi))
             return fail("filtered preview");
         auto canvas=ui.find("canvas.hit");
-        if(!canvas || !disabled("prev") || !separated("prev","position") || !separated("position","next") ||
-           !separated("next","info") || !separated("edit","star") || !separated("star","less.zoom") ||
+        if(!canvas || canvas->focusable || !disabled("prev") || !ui.find("gallery.position") ||
+           !galleryAt(0) || !galleryAt(1,1) || !separated("prev","gallery.strip") || !separated("gallery.strip","next") ||
+           !separated("edit","star") || !separated("star","less.zoom") ||
            !separated("rotate","fit") || !separated("fit","fullscreen"))
             return fail("compact navigation");
         for(auto id:{"prev","next","star"}) if(ui.find(id)->y<canvas->y+canvas->height.value)
@@ -415,17 +432,19 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             if(now()-stageStarted<.12) return 0;
             auto screen=readScreen();
             if(!screen) return fail("rotated capture");
-            int y=int(std::lround((60+a.height-56)*a.dpi/2));
+            auto canvas=ui.find("canvas.hit");
+            int y=int(std::lround((canvas->y+canvas->height.value/2)*a.dpi));
             int x=int(std::lround((a.rail+a.width)*a.dpi/2));
             for(int i=-2;i<=2;++i) if(std::abs(screen.rgba[((y+i)*screen.width+x)*4]-188)>2)
                 return fail("rotated zoom sampling");
-            if(!click("next") || a.tab().index!=1 || a.tab().path!=a.library.photos().front().path)
+            if(!click("gallery.1") || a.tab().index!=1 || a.tab().path!=a.library.photos().front().path)
                 return fail("next photo");
             stepped=true;
             return 0;
         }
         if(a.tab().index==1){
-            if(!disabled("next") || !click("prev") || a.tab().index!=0 || a.tab().path!=large.u8string())
+            if(!disabled("next") || !galleryAt(1) || !galleryAt(0,-1) ||
+               !click("prev") || a.tab().index!=0 || a.tab().path!=large.u8string())
                 return fail("previous photo");
             return 0;
         }
@@ -450,6 +469,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==22){
         if(!a.images.current.loaded || now()-stageStarted<.2) return 0;
         if(a.isFavorite()!=favorite) return fail("favorite state after reopening");
+        if(ui.find("gallery.strip") || ui.find("gallery.scroll")) return fail("gallery for single photo");
         if(!ui.find("info.t") || !ui.find("edit.t") || !ui.find("star.t") || !ui.find("rotate") ||
            !separated("star","less.zoom") || !separated("edit","star") ||
            !separated("rotate","fit") || !separated("fit","fullscreen")) return fail("compact footer");
@@ -754,6 +774,45 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==67){
         if(!click("back")) return fail("return after stepping");
     }else if(stage==69){
+        // Browse the 48-photo strip independently of the full-size image.
+        static int phase=0;
+        static const int original=a.tab().index;
+        auto strip=ui.find("gallery.scroll");
+        if(!strip || !strip->onScroll) return fail("missing gallery scroll target");
+        if(phase==0){
+            if(!galleryAt(original)) return fail("selected image not centered");
+            strip->onScroll({0,100});
+        }else if(phase==1){
+            if(!galleryAt(0) || ui.find("gallery.position") || a.tab().index!=original ||
+               a.images.current.path!=a.library.photos()[original].path || !click("gallery.0"))
+                return fail("scrolling to start changed the main photo");
+        }else if(phase==2){
+            if(a.tab().index!=0 || !galleryAt(0)) return fail("first photo not centered");
+            strip->onScroll({0,-1});
+        }else if(phase==3){
+            if(!galleryAt(0,-1)) return fail("mouse wheel did not move the strip");
+            const double pitch=ui.find("gallery.0")->width.value+8;
+            strip->onScroll({0,0,-.5*pitch*a.dpi,1});
+        }else if(phase==4){
+            if(a.tab().index!=0 || a.tab().zoom!=1 || !galleryAt(0,-1.5f))
+                return fail("fractional touchpad scroll");
+            a.tab().zoom=1.25f;
+            if(!click("gallery.0")) return fail("reselect photo");
+        }else if(phase==5){
+            if(!galleryAt(0) || a.tab().zoom!=1.25f) return fail("recenter without changing zoom");
+            strip->onScroll({-100,0});
+        }else if(phase==6){
+            if(!galleryAt(47) || a.tab().index!=0 || !click("gallery.46")) return fail("select near end");
+        }else if(phase==7){
+            if(!galleryAt(46) || a.tab().index!=46) return fail("center clicked thumbnail");
+            strip->onScroll({0,25});
+        }else if(phase==8){
+            if(!galleryAt(21) || a.tab().index!=46) return fail("detached strip");
+            press(Key::Right);
+        }else if(!galleryAt(47) || a.tab().index!=47 || !disabled("next")){
+            return fail("keyboard navigation after scrolling");
+        }
+        if(++phase<=9) return 0;
         // Close both the original tab and the new one, returning to the grid.
         press(Key::W,true);
         press(Key::W,true);

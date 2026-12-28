@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,22 @@ struct DecodeInfo {
     bool vectorImage = false;
     std::vector<Bitmap> extraFrames; // GIF frames 1..N-1. decode returns frame 0.
     std::vector<int> delays; // Milliseconds per frame, including frame 0.
+};
+
+// Keep one decoder on the stack of each image worker. Its native resources
+// belong to the calling thread and must be released before that thread exits.
+class Decoder {
+public:
+    Decoder();
+    ~Decoder();
+    Bitmap decode(const std::string& path, int maxEdge = 0,
+                  DecodeInfo* info = nullptr, bool forDisplay = false);
+    Bitmap thumbnail(const std::string& path, int edge, bool* preview = nullptr);
+private:
+    struct Backend;
+    std::unique_ptr<Backend> backend;
+    Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info,
+                      bool display, bool square, bool* preview = nullptr);
 };
 
 // UTF-8 paths. maxEdge = 0 requests full resolution. Failure returns an empty bitmap.

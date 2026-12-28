@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
+#include "diagnostics.hpp"
 #include "branding.hpp"
 #include "platform.hpp"
 #include "components/input.h"
@@ -12,7 +13,9 @@ std::unordered_map<string,Texture> iconTextures;
 }
 
 Sprig::~Sprig(){
-    prefs.save(fs::u8path(options.profile));
+    SPRIG_LOG("settings.save.begin");
+    if(!prefs.save(fs::u8path(options.profile))) SPRIG_LOG("settings.save.failed");
+    SPRIG_LOG("settings.save.end");
     iconTextures.clear();
 }
 void box(Ui& u,const string& id,float x,float y,float w,float h,Color c,float r){
@@ -412,7 +415,11 @@ void Sprig::dialog(Ui& u){
         button(u,"default","","恢复默认",x+w-106,y+147,82,34,[this]{changeTile(198);saveSettings();},Soft);
         box(u,"modal.rule",x+24,y+200,w-48,1,theme.line);
         artwork(u,"about.logo",logo,x+22,y+220,43);
-        label(u,"about.name",string("枝头 Sprig  ")+version,x+78,y+213,w-98,27,16,theme.green,600);
+        string build=string("枝头 Sprig  ")+version;
+#ifdef SPRIG_ENABLE_LOGGING
+        build+="  ·  日志版";
+#endif
+        label(u,"about.name",build,x+78,y+213,w-98,27,16,theme.green,600);
         label(u,"about.license","MIT License    ·    EUI-NEO",x+78,y+239,w-98,24,12,theme.gray);
         label(u,"authors","Ltabsyy    ·    Janwrice (Jws)    ·    ChatGPT",x+24,y+270,w-50,29,13);
         static const string repository="github.com/Ltabsyy/Sprig";

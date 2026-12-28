@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
+#include "branding.hpp"
+#include "diagnostics.hpp"
 #include "platform.hpp"
 #include <GLFW/glfw3.h>
 
@@ -15,17 +17,26 @@ const DslAppConfig& dslAppConfig(){
         .logicalWindowSize(1160,760).centerWindow().clearColor(sprig::white)
         .windowDarkMode([]{return album && album->prefs.dark;})
         .iconPath("").fps(60)
-        .onStart([]{album=std::make_unique<sprig::Sprig>(opts);opts.legacy.reset();})
+        .onStart([]{
+            SPRIG_LOG("app.start files=%zu folders=%zu",opts.files.size(),opts.folders.size());
+            album=std::make_unique<sprig::Sprig>(opts);
+            opts.legacy.reset();
+        })
         .onKeyEvent([](const eui::KeyEvent& e){if(album) album->key(e);})
         .onFileDrop([](const eui::FileDropEvent& e){
             if(album) album->drop(e);
-        }).onShutdown([]{album.reset();});
+        }).onShutdown([]{
+            SPRIG_LOG("app.shutdown.begin");
+            album.reset();
+            SPRIG_LOG("app.shutdown.end");
+        });
     return config;
 }
 void compose(eui::Ui& ui,const eui::Screen& screen){
     static bool init=false;
     if(!init) {
         sprig::setupWindow([]{return album->closing();});
+        SPRIG_LOG("window.ready");
         init=true;
     }
     album->compose(ui,screen);
@@ -77,7 +88,11 @@ int main(int argc,char** argv){
         opts.profile=std::move(profile.folder);
         opts.legacy=std::move(profile.legacy);
     }
+#ifdef SPRIG_ENABLE_LOGGING
+    sprig::diagnostics::Session session(opts.profile,sprig::version);
+#endif
     int code=eui_app_run();
+    SPRIG_LOG("session.exit code=%d",code?code:result);
     return code?code:result;
 }
 namespace sprig {
@@ -97,7 +112,10 @@ void Sprig::loadSettings(){
     if(!prefs.load(fs::u8path(options.profile)) && options.legacy) prefs=options.legacy->prefs;
 }
 void Sprig::saveSettings(){
-    if(!prefs.save(fs::u8path(options.profile))) notice("设置保存失败，请检查数据目录的写入权限。");
+    if(!prefs.save(fs::u8path(options.profile))){
+        SPRIG_LOG("settings.save.failed");
+        notice("设置保存失败，请检查数据目录的写入权限。");
+    }
 }
 void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
 void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
@@ -151,6 +169,7 @@ void Sprig::receive(vector<string> paths){
     }
 }
 void Sprig::open(Tab item){
+    SPRIG_LOG("viewer.open album=%d index=%d",int(bool(item.list)),item.index);
     // Reuse an existing navigation order after a favorite-only database update.
     // A folder or filter change keeps the previous tab's original sequence.
     if(item.list) for(auto& t:tabs){
@@ -163,7 +182,11 @@ void Sprig::open(Tab item){
         }
     }
     for(int i=0;i<int(tabs.size());i++) if(tabs[i].path==item.path){
-        if(item.list){ tabs[i].list=item.list; tabs[i].index=item.index; }
+        if(item.list){
+            tabs[i].list=item.list;
+            tabs[i].index=item.index;
+            tabs[i].galleryOffset=0;
+        }
         activate(i); return;
     }
     tabs.push_back(std::move(item)); activate(int(tabs.size())-1);
@@ -176,6 +199,7 @@ void Sprig::activate(int n){
 }
 void Sprig::closeTab(int n){
     if(n<0 || n>=int(tabs.size())) return;
+    SPRIG_LOG("viewer.close_tab index=%d",n);
     if(tabs.size()==1 && tabs[n].list){
         backToAlbum();
         tabs.clear(); active=-1;
@@ -184,12 +208,14 @@ void Sprig::closeTab(int n){
     tabs.erase(tabs.begin()+n);
     activate(active-(n<active));
 }
-void Sprig::step(int dir){
+void Sprig::selectPhoto(int index){
     if(active<0 || editing) return;
     auto& t=tab();
-    int i=t.index+dir;
-    if(!t.list || i<0 || i>=int(t.list->size())) return;
-    t.index=i; t.path=(*t.list)[i].path; t.turns=0; t.reset();
+    if(!t.list || index<0 || index>=int(t.list->size())) return;
+    t.galleryOffset=0;
+    if(index==t.index) return;
+    SPRIG_LOG("viewer.select index=%d",index);
+    t.index=index; t.path=(*t.list)[index].path; t.turns=0; t.reset();
     windowedView={};
     activate(active);
 }
@@ -228,8 +254,9 @@ void Sprig::check(Action next){
     next();
 }
 bool Sprig::closing(){
+    SPRIG_LOG("window.close.request dirty=%d tabs=%zu",int(dirty()),tabs.size());
     if(!dirty()) return true;
-    check(quit); return false;
+    check([]{SPRIG_LOG("window.close.confirmed"); quit();}); return false;
 }
 void Sprig::key(const eui::KeyEvent& e){
     using K=eui::InputKey;
@@ -261,7 +288,7 @@ void Sprig::key(const eui::KeyEvent& e){
         else if(viewing) backToAlbum();
         else if(!query.empty()){query.clear();applyFilter();}
     } else if(viewing && active>=0){
-        if(k==K::Left || k==K::Right) step(k==K::Left?-1:1);
+        if(k==K::Left || k==K::Right) selectPhoto(tab().index+(k==K::Left?-1:1));
         else if(k==K::I && !editing){
             if(frame.fullscreen()){fullscreen(false);tab().info=true;}
             else tab().info=!tab().info;

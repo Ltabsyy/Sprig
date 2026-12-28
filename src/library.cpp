@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "library.hpp"
+#include "diagnostics.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -274,12 +275,15 @@ struct Library::Worker {
         : profile(fs::u8path(path)), wake(std::move(signal)), legacy(std::move(previous)),
           thread([this]{ run(); }) {}
     ~Worker() {
+        SPRIG_LOG("index.stop");
         {
             std::lock_guard lock(mutex);
             stop = true;
         }
         cv.notify_one();
+        SPRIG_LOG("index.join.begin");
         thread.join();
+        SPRIG_LOG("index.join.end");
     }
     void post(Request cmd) {
         {
@@ -485,6 +489,7 @@ struct Library::Worker {
         scan = std::make_unique<Scan>();
         auto& s = *scan;
         s.id = queued.front();
+        SPRIG_LOG("scan.begin id=%d",s.id);
         queued.pop_front();
         for (const auto& f : folders) if (f.id == s.id) s.root = fs::u8path(f.path);
         s.dirs.push_back(s.root);
@@ -514,6 +519,7 @@ struct Library::Worker {
             dirty = true;
         }
         const bool incomplete = s.incomplete;
+        SPRIG_LOG("scan.end id=%d files=%d online=%d incomplete=%d",s.id,s.scanned,int(online),int(incomplete));
         scan.reset();
         reload();
         publish(incomplete && online ? "部分目录无法读取，已保留上次索引。" : "");
@@ -593,7 +599,9 @@ struct Library::Worker {
     }
     void run() {
         try {
+            SPRIG_LOG("index.open.begin");
             open();
+            SPRIG_LOG("index.open.end albums=%zu",folders.size());
             for (;;) {
                 std::deque<Request> batch;
                 bool quit, timedOut = false;
@@ -613,11 +621,17 @@ struct Library::Worker {
                 if (!paused && (scan || !queued.empty())) tick();
             }
         } catch (const std::exception& error) {
+            SPRIG_LOG("index.error sqlite=%d",db?sqlite3_extended_errcode(db):-1);
             scan.reset();
             queued.clear();
             publish(std::string("索引无法读写，请检查权限与磁盘空间并重启。") + error.what());
         }
-        if (db) sqlite3_close(db);
+        if (db) {
+            SPRIG_LOG("index.close.begin");
+            const int status = sqlite3_close(db);
+            SPRIG_LOG("index.close.end sqlite=%d",status);
+            (void)status;
+        }
     }
 };
 

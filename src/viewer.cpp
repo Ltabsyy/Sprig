@@ -67,10 +67,11 @@ void Sprig::viewer(Ui& u){
     const float space=width-rail;
     const float panel=!editing && tab().info?std::min(326.f,space*.39f):0;
     const float top=editing?110:60;
-    canvas(u,space-panel,std::max(60.f,height-top-56),top);
-    if(panel) properties(u,panel);
-    // Keep room for the album counter even with the sidebar expanded at
-    // minimum window width. The editing toolbar has no fullscreen action.
+    const float strip=!editing && tab().list && tab().list->size()>1?(height<560?64.f:82.f):0.f;
+    const float canvasHeight=std::max(60.f,height-top-56-strip);
+    canvas(u,space-panel,canvasHeight,top);
+    if(panel) properties(u,panel,canvasHeight);
+    if(strip) gallery(u,height-56-strip,strip);
     const bool tight=!editing && space<600;
     const float key=tight?30:34,percentWidth=tight?61:69,step=tight?32:38;
     const float last=width-(tight?12:16)-key;
@@ -97,34 +98,74 @@ void Sprig::viewer(Ui& u){
     button(u,"fit","fit","",fitX,y,key,34,[this]{tab().reset();});
     hint(u,"fit","适应窗口");
 }
+void Sprig::gallery(Ui& u,float top,float h){
+    const auto& t=tab();
+    const int total=int(t.list->size());
+    const float space=width-rail,side=h-16,pitch=side+8;
+    // One scroll target covers the thumbnails, gaps and empty ends of the strip.
+    u.rect("gallery.scroll").position(rail,top).size(space,h).color(clear)
+        .onScroll([this,pitch](const core::ScrollEvent& e){
+            if(active<0 || !tab().list) return;
+            auto& current=tab();
+            const auto dominant=[](double x,double y){return std::abs(x)>std::abs(y)?x:y;};
+            const double pixels=dominant(e.pixelX,e.pixelY);
+            const double delta=pixels!=0?pixels/(dpi*pitch):dominant(e.x,e.y);
+            const double last=double(current.list->size())-1;
+            current.galleryOffset=std::clamp(current.galleryOffset-delta,
+                                             -double(current.index),last-current.index);
+        }).build();
+    box(u,"gallery.line",rail,top,space,1,theme.line);
+    button(u,"prev","left","",rail+6,top+(h-34)/2,32,34,[this,i=t.index]{selectPhoto(i-1);},t.index>0?Normal:Disabled);
+    button(u,"next","right","",width-38,top+(h-34)/2,32,34,[this,i=t.index]{selectPhoto(i+1);},t.index+1<total?Normal:Disabled);
+    u.find("prev")->accessibleName="上一张";
+    u.find("next")->accessibleName="下一张";
+
+    // Anchor the strip at its midpoint. Clip partial thumbnails at both arrows
+    // and let the first and last photo reach the same center as every other one.
+    constexpr float inset=42;
+    const float span=space-2*inset;
+    const double center=t.index+t.galleryOffset;
+    const double radius=(span+side+4)/(2*pitch);
+    const int first=std::max(0,int(std::ceil(center-radius)));
+    const int end=std::min(total,int(std::floor(center+radius))+1);
+    const int edge=int(std::ceil(side*dpi));
+    u.stack("gallery.strip").position(rail+inset,top).size(span,h).clip().content([&]{
+        for(int index=first;index<end;++index){
+            const auto& p=(*t.list)[index];
+            const string id="gallery."+to_string(index);
+            const float x=(span-side)/2+float(index-center)*pitch,y=8;
+            const auto image=images.thumbnail(p,edge);
+            if(image && *image)
+                u.image(id+".image").position(x,y).size(side,side).texture(*image).fit(eui::ImageFit::Stretch).radius(6).build();
+            else {
+                box(u,id+".bg",x,y,side,side,theme.paper,6);
+                icon(u,id+".placeholder","image",x+(side-18)/2,y+(side-18)/2,18,theme.gray);
+            }
+            if(index==t.index){
+                u.rect(id+".outline").position(x-2,y-2).size(side+4,side+4).radius(8).color(clear).border(2,theme.green).build();
+                const string number=to_string(index+1)+" / "+to_string(total);
+                const float font=std::min(12.f,12*(side-4)/std::max(1.f,measure(number,12,550)));
+                box(u,id+".badge",x,y+side-18,side,18,rgb(0x102019,.83f),5);
+                label(u,"gallery.position",number,x,y+side-18,side,18,font,white,550,Align::Center);
+            }
+            u.rect(id).position(x,y).size(side,side).radius(6).color(clear)
+                .accessibleName(p.name+" "+to_string(index+1)+" / "+to_string(total))
+                .onClick([this,index]{selectPhoto(index);}).focusable(false).build();
+        }
+    }).build();
+    images.prefetch(*t.list,first,end,edge,2);
+}
 void Sprig::viewerActions(Ui& u,float y,float right){
     const auto& t=tab();
     const float left=rail+12,room=right-left-8;
-    const int total=t.list?int(t.list->size()):0;
-    const string last=to_string(total);
-    constexpr float iconWidth=34,navWidth=2*iconWidth+16,fullActions=74+4+74+4+88;
-    // Reserve the widest counter so the arrows never move while stepping.
-    const float countWidth=total>1?std::max(48.f,measure(last+" / "+last,13)+10):0;
-    const bool compact=total>1?room<navWidth+countWidth+fullActions:t.list && room<fullActions;
-    const float actionWidth=compact?3*iconWidth+8:t.list?fullActions:74+4+74;
-    const float counter=std::min(countWidth,std::max(0.f,room-actionWidth-navWidth));
-    const float group=actionWidth+(total>1?navWidth+counter:0);
+    constexpr float iconWidth=34,fullActions=74+4+74+4+88;
+    const bool compact=t.list && room<fullActions;
+    const float group=compact?3*iconWidth+8:t.list?fullActions:74+4+74;
     float x=left+std::max(0.f,std::min((width-rail-group)/2-12,room-group));
     const auto& p=images.current;
     if(x-left>190 && p.loaded){
         const auto text=dimensions(p.info.width,p.info.height)+"   ·   "+humanSize(p.bytes);
         label(u,"size",text,left+4,y-1,x-left-12,36,13,theme.gray);
-    }
-    if(total>1){
-        button(u,"prev","left","",x,y,iconWidth,34,[this]{step(-1);},t.index>0?Normal:Disabled);
-        const string index=to_string(t.index+1);
-        label(u,"position",counter<countWidth?index:index+" / "+last,x+iconWidth,y,counter,34,13,theme.gray,500,Align::Center);
-        button(u,"next","right","",x+iconWidth+counter,y,iconWidth,34,[this]{step(1);},t.index+1<total?Normal:Disabled);
-        // Keep a resting pointer on either arrow from raising a tooltip over the photo.
-        u.find("prev")->accessibleName="上一张";
-        u.find("next")->accessibleName="下一张";
-        x+=navWidth+counter;
-        box(u,"nav.rule",x-8,y+7,1,20,theme.line);
     }
     const float w=compact?iconWidth:74;
     button(u,"info","info",compact?"":"属性",x,y,w,34,[this]{tab().info=!tab().info;infoScroll=0;},t.info?Selected:Normal);
@@ -271,12 +312,11 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
         .onClick([this]{
             if(!editing && active>=0 && now()-lastClick<.32) tab().reset();
             lastClick=now();
-        }).cursor(eui::CursorShape::Arrow).build();
+        }).focusable(false).cursor(eui::CursorShape::Arrow).build();
 }
-void Sprig::properties(Ui& u,float panel){
+void Sprig::properties(Ui& u,float panel,float h){
     auto& p=images.current;
     float x=width-panel,top=60;
-    float h=std::max(20.f,height-top-56);
     box(u,"props.div",x,top,1,h,theme.line);
     label(u,"props","属性",x+18,top+4,150,41,18,theme.ink,650);
     button(u,"props.close","close","",width-46,top+8,31,31,[this]{tab().info=false;});

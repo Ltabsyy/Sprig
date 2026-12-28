@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "images.hpp"
+#include "diagnostics.hpp"
 #include "platform.hpp"
 #include "eui/app.h"
 #include <glad/glad.h>
@@ -31,15 +32,15 @@ std::string keyFor(const Photo& p,int edge) {
     std::snprintf(s,sizeof s,"%016llx",static_cast<unsigned long long>(n));
     return s;
 }
-Bitmap readThumbnail(const fs::path& dir,const std::string& key,const std::string& path,int edge,bool* preview) {
+Bitmap readThumbnail(Decoder& decoder,const fs::path& dir,const std::string& key,const std::string& path,int edge,bool* preview) {
     std::error_code ec;
     auto shard=dir/key.substr(0,2);
     auto file=shard/(key+".png");
     if(fs::is_regular_file(file,ec)){
-        Bitmap cached=decode(file.u8string(),edge);
+        Bitmap cached=decoder.decode(file.u8string(),edge);
         if(cached && cached.width==cached.height) return cached;
     }
-    Bitmap result=decodeThumbnail(path,edge,preview);
+    Bitmap result=decoder.thumbnail(path,edge,preview);
     if(preview && *preview) return result; // Never persist a reduced decode.
     if(result && !dir.empty()){
         fs::create_directories(shard,ec);
@@ -103,12 +104,21 @@ Texture upload(const Bitmap& b,Texture reuse) {
 }
 Images::Images(const std::string& profile):dir((fs::u8path(profile)/"thumbs-v2").u8string()){
     const unsigned count=std::clamp(std::thread::hardware_concurrency()/2,2u,4u);
-    for(unsigned n=0;n<count;n++) workers.emplace_back([this,n]{run(n==0);});
+    for(unsigned n=0;n<count;n++) workers.emplace_back([this,n]{
+        SPRIG_LOG("images.worker.start id=%u",n);
+        run(n==0);
+        SPRIG_LOG("images.worker.end id=%u",n);
+    });
 }
 Images::~Images(){
+    SPRIG_LOG("images.stop workers=%zu",workers.size());
     { std::lock_guard guard(mutex); stop=true; }
     signal.notify_all();
-    for(auto& w:workers) w.join();
+    for(size_t n=0;n<workers.size();++n){
+        SPRIG_LOG("images.join.begin id=%zu",n);
+        workers[n].join();
+        SPRIG_LOG("images.join.end id=%zu",n);
+    }
 }
 void Images::show(std::string path,bool reload){
     if(path==current.path && !reload) return;
@@ -123,6 +133,9 @@ void Images::show(std::string path,bool reload){
     }
 }
 void Images::run(bool foreground){
+    // MSVC runs thread_local destructors during DLL_THREAD_DETACH. Release
+    // WIC and uninitialize COM here, before Windows starts detaching DLLs.
+    Decoder decoder;
     for(;;){
         Job j;
         {
@@ -139,17 +152,27 @@ void Images::run(bool foreground){
         p.path=j.path;
         bool preview=false;
         try {
-            if(j.edge) p.bitmap=readThumbnail(fs::u8path(dir),j.key,j.path,j.edge,
+            if(j.edge) p.bitmap=readThumbnail(decoder,fs::u8path(dir),j.key,j.path,j.edge,
                                               j.priority==Refine?nullptr:&preview);
             else {
+                SPRIG_LOG("photo.decode.begin request=%llu",static_cast<unsigned long long>(j.serial));
                 p.exif=readExif(j.path);
                 fileInfo(p.path,p.bytes,p.modified,p.created);
-                p.bitmap=decode(j.path,8192,&p.info,true);
-                if(!p.bitmap) p.bitmap=decode(j.path,4096,&p.info,true);
+                p.bitmap=decoder.decode(j.path,8192,&p.info,true);
+                if(!p.bitmap) p.bitmap=decoder.decode(j.path,4096,&p.info,true);
             }
-        } catch(...) { p.bitmap={}; }
+        } catch(...) { SPRIG_LOG("decode.exception edge=%d",j.edge); p.bitmap={}; }
+#ifdef SPRIG_ENABLE_LOGGING
+        if(!j.edge)
+            SPRIG_LOG("photo.decode.end request=%llu ok=%d",static_cast<unsigned long long>(j.serial),int(bool(p.bitmap)));
+        else if(!p.bitmap) SPRIG_LOG("thumbnail.failed edge=%d",j.edge);
+#endif
         p.loaded=true;
-        { std::lock_guard guard(mutex); ready.push_back({std::move(j),std::move(p),preview}); }
+        {
+            std::lock_guard guard(mutex);
+            if(stop) return;
+            ready.push_back({std::move(j),std::move(p),preview});
+        }
         app::requestUpdate();
     }
 }

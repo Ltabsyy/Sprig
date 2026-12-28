@@ -16,7 +16,7 @@ exit /b %RESULT%
 
 :build
 set "BUILD_DIR=build-sprig-ninja"
-cmake -S . -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE -DSPRIG_WINDOW_TEST=OFF %* || exit /b 1
+cmake -S . -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE -DSPRIG_WINDOW_TEST=OFF -DSPRIG_ENABLE_LOGGING=OFF %* || exit /b 1
 cmake --build "%BUILD_DIR%" --parallel 5 || exit /b 1
 ctest --test-dir "%BUILD_DIR%" --output-on-failure || exit /b 1
 cmake --install "%BUILD_DIR%" --prefix dist

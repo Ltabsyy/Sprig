@@ -3,6 +3,7 @@
 #include "profile.hpp"
 #include "codec.hpp"
 #include "core/render/render_backend.h"
+#include "eui/platform.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -67,6 +68,16 @@ std::string picturesFolder(){
 #else
     if(auto home=std::getenv("HOME")) return (fs::path(home)/"Pictures").u8string();
     return {};
+#endif
+}
+bool openFolder(const std::string& path){
+    std::error_code ec;
+    const auto dir=fs::u8path(path);
+    if(!dir.is_absolute() || !fs::is_directory(dir,ec)) return false;
+#ifdef _WIN32
+    return reinterpret_cast<std::intptr_t>(ShellExecuteW(nullptr,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32;
+#else
+    return eui::platform::openUrl(path);
 #endif
 }
 std::vector<std::string> arguments(int argc,char** argv){

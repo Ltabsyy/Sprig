@@ -77,6 +77,12 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
         {"heart","M12 21L3.5 12.5C-2.2 6.4 6.5 -1.9 12 5C17.5 -1.9 26.2 6.4 20.5 12.5Z"},
         {"folder","M2 7V5Q2 3 4 3H10L13 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18Z M2 9H22"},
         {"more","M12 4v.1M12 12v.1M12 20v.1"},
+        {"rename","M4 16L16 4a3 3 0 0 1 4 4L8 20l-5 1z M14 6l4 4 M13 20h8"},
+        {"open","M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7 M14 3h7v7 M21 3L10 14"},
+        {"expand","M6 9l6-6 6 6 M6 15l6 6 6-6"},
+        {"fold","M6 3l6 6 6-6 M6 21l6-6 6 6"},
+        {"exclude","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12h8"},
+        {"restore","M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2"},
         {"image","M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 16L9 10L19.5 20.5 M17 7.5A1.5 1.5 0 1 0 14 7.5A1.5 1.5 0 1 0 17 7.5Z"},
         {"settings","M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 0-4 0a2 2 0 1 0 4 0M18 12a2 2 0 1 0-4 0a2 2 0 1 0 4 0M12 18a2 2 0 1 0-4 0a2 2 0 1 0 4 0"},
         {"side","M3 4h18v16H3z M9 4v16"},
@@ -203,9 +209,21 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     if(dpi!=scaleFactor()) iconTextures.clear();
     width=s.width; height=s.height; dpi=scaleFactor();
     bool revealAlbum=false;
+    const auto* previous=library.folder(root);
+    const int source=previous?previous->source:0;
     if(library.poll()){
+        for(int id:library.forgotten) prefs.forgetAlbum(id);
+        if(root && !library.folder(root)){
+            root=library.folder(source)?source:0;
+            query.clear();
+            applyFilter();
+        }
+        if(modal==Modal::AlbumMenu || modal==Modal::Exclusions || modal==Modal::Remove || modal==Modal::RenameAlbum){
+            if(auto f=library.folder(managedFolder.id)) managedFolder=*f;
+            else dismissDialog();
+        }
         if(!library.message.empty()) notice(library.message);
-        if(library.added && !viewing){
+        if(library.added && !viewing && library.folder(library.added)){
             browse(library.added,false);
             revealAlbum=true;
         }
@@ -215,7 +233,7 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     if(!library.choices.empty() && modal==Modal::None && !frame.fullscreen()){
         modal=Modal::AddAlbum;
         importConflict=Folder{0,library.choices.front().front()}.hasAlbumBelow(library.folders());
-        importMode=importConflict?Subfolders::Separate:Subfolders::Include;
+        importMode=importConflict?Subfolders::Ignore:Subfolders::Tree;
         applyRemaining=false;
         expires=0;
     }
@@ -267,11 +285,12 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
     float shift=slim?46.f:0.f;
     float avail=std::max(1.f,height-230-108-shift-(library.busy?64:0));
     const auto& folders=library.folders();
-    float limit=std::max(0.f,44.f*folders.size()-avail);
+    const auto& rows=library.sidebar();
+    float limit=std::max(0.f,44.f*rows.size()-avail);
     if(revealAlbum){
-        auto it=std::find_if(folders.begin(),folders.end(),[this](const Folder& f){return f.id==root;});
-        if(it!=folders.end()){
-            const float top=44.f*(it-folders.begin());
+        auto it=std::find_if(rows.begin(),rows.end(),[&](auto i){return folders[i].id==root;});
+        if(it!=rows.end()){
+            const float top=44.f*(it-rows.begin());
             folderScroll=std::min(top,std::max(folderScroll,top+40-avail));
         }
     }
@@ -284,17 +303,15 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
         .onScroll(scrollFolders).content([&]{
         const auto first=std::size_t(folderScroll/44);
         float y=first*44.f-folderScroll;
-        for(auto i=first;i<folders.size() && y<avail;++i,y+=44){
-            const auto& f=folders[i];
+        for(auto i=first;i<rows.size() && y<avail;++i,y+=44){
+            const auto& f=folders[rows[i]];
             if(y+42>=0){
                 auto id="dir"+to_string(f.id);
                 bool selected=!viewing&&root==f.id;
-                auto manage=[this,f]{
+                auto manage=[this,f,y]{
                     managedFolder=f;
-                    albumName=f.name;
-                    includeChildren=f.recursive;
-                    focusAlbumName=true;
-                    modal=Modal::ManageAlbum;
+                    albumMenuY=230+y;
+                    modal=Modal::AlbumMenu;
                 };
                 const auto row=buttonFill(selected?Selected:Normal);
                 u.rect(id).position(12,y).size(rail-24,40).radius(9)
@@ -306,9 +323,23 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
                     .onContextMenu([manage](auto&,auto&){manage();})
                     .onScroll(scrollFolders).build();
                 Color c=f.offline?theme.red:selected?theme.green:theme.ink;
-                icon(u,id+".ico","folder",23,y+11,18,c);
+                const float iconX=slim?23.f:35.f+std::min(f.depth,4)*12.f;
+                icon(u,id+".ico","folder",iconX,y+11,18,c);
+                if(f.collapsed && !viewing && !selected && library.inBranch(root,f.id))
+                    box(u,id+".indicator",iconX+12,y+23,7,7,theme.green,4);
                 if(!slim){
-                    label(u,id+".name",(f.offline?"离线 · ":"")+f.name,48,y,rail-97,40,14,c,selected?600:400);
+                    if(f.descendants){
+                        const auto arrow=id+".arrow";
+                        auto fill=buttonFill(Normal);
+                        u.rect(arrow).position(iconX-22,y+5).size(22,30).radius(7)
+                            .states(fill.resting,fill.hover,fill.pressed)
+                            .accessibleName((f.collapsed?"展开 ":"折叠 ")+f.name)
+                            .onClick([this,n=f.id,closed=f.collapsed]{library.collapse(n,!closed);})
+                            .onContextMenu([manage](auto&,auto&){manage();})
+                            .onScroll(scrollFolders).build();
+                        icon(u,arrow+".i",f.collapsed?"right":"down",iconX-19,y+12,16,selected?theme.green:theme.gray);
+                    }
+                    label(u,id+".name",(f.offline?"离线 · ":"")+f.name,iconX+24,y,rail-iconX-72,40,14,c,selected?600:400);
                     const auto more=id+".more";
                     const auto fill=buttonFill(Normal);
                     u.rect(more).position(rail-46,y+5).size(30,30).radius(7)
@@ -328,6 +359,16 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
             }
         }
     }).build();
+    if(limit>0 && avail>26){
+        const float bar=std::max(24.f,avail*avail/(avail+limit));
+        box(u,"dirs.scroll",rail-8,230+folderScroll/limit*(avail-bar),4,bar,theme.track,2);
+        auto seek=[this,bar,avail,limit](double py){
+            folderScroll=limit*std::clamp((float(py)/dpi-230-bar/2)/(avail-bar),0.f,1.f);
+        };
+        u.rect("dirs.seek").position(rail-12,230).size(12,avail).color(clear)
+            .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);})
+            .onScroll(scrollFolders).build();
+    }
     if(!folderTip.empty()) showHint(u,folderTip,rail,folderY,folderY+40,true);
     if(library.busy){
         string title=library.paused?"继续扫描":"暂停扫描";
@@ -385,7 +426,7 @@ void Sprig::addAlbumDialog(Ui& u){
     label(u,"import.path",shortPath,x+50,y+49,w-74,30,13,theme.gray);
     auto option=[&](Subfolders mode,const string& id,const string& title,const string& detail){
         const float top=y+90+int(mode)*70;
-        const bool selected=mode==importMode, disabled=importConflict && mode==Subfolders::Include;
+        const bool selected=mode==importMode, disabled=importConflict && mode!=Subfolders::Ignore;
         const auto fill=buttonFill(selected?Selected:Soft);
         auto row=u.rect(id);
         row.position(x+20,top).size(w-40,64).radius(10).accessibleName(title+"，"+detail);
@@ -401,7 +442,8 @@ void Sprig::addAlbumDialog(Ui& u){
     option(Subfolders::Include,"import.include","合并为一个相册",importConflict?
            "此文件夹或子文件夹已有相册，无法直接合并。":"把本层和所有子文件夹中的照片放在同一个相册。");
     option(Subfolders::Ignore,"import.ignore","仅当前文件夹","只收录本层照片，跳过所有子文件夹。");
-    option(Subfolders::Separate,"import.separate","分别创建相册","为每个有照片的文件夹建册，各自只显示本层照片。");
+    option(Subfolders::Tree,"import.tree","按文件夹层级展示",importConflict?
+           "下级已有独立相册，无法重复添加为目录树。":"左栏默认展开，每层可单独查看或汇总下层照片。");
     if(multi){
         const auto text="对本次其余 "+to_string(batch.size()-1)+" 个文件夹使用相同选择";
         u.rect("import.remaining").position(x+20,y+300).size(w-40,36).color(clear)
@@ -415,22 +457,21 @@ void Sprig::addAlbumDialog(Ui& u){
     button(u,"cancel","","取消",x+w-188,y+h-51,72,36,cancel,Soft);
     button(u,"import.add","","添加",x+w-106,y+h-51,84,36,[this]{finishImport(true);},Primary);
 }
-void Sprig::manageAlbum(Ui& u){
+void Sprig::renameAlbum(Ui& u){
     const float w=std::min(440.f,width-24),x=(width-w)/2;
     auto lines=wrapText(managedFolder.path,w-74);
     if(lines.size()>3){
         lines[2]="…"+lines.back();
         lines.resize(3);
     }
-    const float h=315+20*lines.size(),y=(height-h)/2;
+    const float h=249+20*lines.size(),y=(height-h)/2;
     auto cancel=[this]{modal=Modal::None;};
     auto saveName=[this]{
         library.setAlbumName(managedFolder.id,albumName);
-        if(managedFolder.recursive!=includeChildren) library.setRecursive(managedFolder.id,includeChildren);
         modal=Modal::None;
     };
     u.rect("modal").position(x,y).size(w,h).radius(15).color(theme.surface).blockPointer().build();
-    label(u,"modal.title","管理相册",x+24,y+12,w-75,42,18,theme.ink,650);
+    label(u,"modal.title","重命名相册",x+24,y+12,w-75,42,18,theme.ink,650);
     button(u,"dismiss","close","",x+w-49,y+16,32,32,cancel);
     label(u,"album.label","相册名称",x+24,y+59,140,30,14,theme.ink,550);
     button(u,"album.reset","","恢复文件夹名",x+w-125,y+59,110,30,[this]{
@@ -453,32 +494,28 @@ void Sprig::manageAlbum(Ui& u){
     icon(u,"album.source","folder",x+24,y+175,16,theme.gray);
     for(int i=0;i<int(lines.size());++i)
         label(u,"album.path."+to_string(i),lines[i],x+48,y+172+20*i,w-72,21,13,theme.gray);
-    const bool conflict=managedFolder.hasAlbumBelow(library.folders());
-    const float sy=y+h-125;
-    label(u,"album.scope","包含子文件夹中的照片",x+24,sy,w-108,26,14,theme.ink,550);
-    label(u,"album.scope.note",conflict?"下级目录已有独立相册，无法合并扫描。":
-          includeChildren?"新增子文件夹中的照片也会自动收录。":"仅扫描当前文件夹，原图和收藏记录保留。",
-          x+24,sy+26,w-48,22,13,theme.gray);
-    auto toggle=u.rect("album.recursive");
-    toggle.position(x+w-67,sy+3).size(42,23).radius(12).color(includeChildren?theme.primary:theme.track)
-        .accessibleName("包含子文件夹中的照片");
-    if(conflict) toggle.disabled();
-    else toggle.onClick([this]{includeChildren=!includeChildren;});
-    toggle.build();
-    box(u,"album.recursive.knob",x+w-64+(includeChildren?19:0),sy+6,17,17,white,9);
     box(u,"album.line",x+24,y+h-65,w-48,1,theme.line);
-    button(u,"folder.remove","","从相册移除",x+14,y+h-51,94,36,[this]{modal=Modal::Remove;},QuietDanger);
     button(u,"cancel","","取消",x+w-185,y+h-51,70,36,cancel,Soft);
     button(u,"album.save","","保存",x+w-106,y+h-51,82,36,saveName,Primary);
 }
 void Sprig::dialog(Ui& u){
     auto dismiss=[this]{dismissDialog();};
+    if(modal==Modal::AlbumMenu){albumMenu(u);return;}
     u.rect("modal.bg").size(width,height).color(prefs.dark?rgb(0,.42f):rgb(0x142b20,.16f)).onClick(dismiss).focusable(false).onScroll([](auto&){}).build();
     if(modal==Modal::Date){calendar(u);return;}
     if(modal==Modal::AddAlbum){addAlbumDialog(u);return;}
-    if(modal==Modal::ManageAlbum){manageAlbum(u);return;}
+    if(modal==Modal::RenameAlbum){renameAlbum(u);return;}
+    if(modal==Modal::Exclusions){excludedFolders(u);return;}
     bool settings=modal==Modal::Settings, remove=modal==Modal::Remove;
-    float w=std::min(410.f,width-20),h=settings?392:206,x=(width-w)/2,y=(height-h)/2;
+    const float w=std::min(remove?454.f:410.f,width-20);
+    auto lines=remove?wrapText(managedFolder.path,w-48):vector<string>{};
+    if(lines.size()>3){
+        lines[2]="…"+lines.back();
+        lines.resize(3);
+    }
+    const float extra=remove?8.f+20*lines.size():0;
+    const float h=settings?392:206+extra,x=(width-w)/2;
+    float y=(height-h)/2;
     u.rect("modal").position(x,y).size(w,h).radius(15).color(theme.surface).blockPointer().onScroll([](auto&){}).build();
     label(u,"modal.title",settings?"相册设置":remove?"移除相册「"+managedFolder.name+"」？":"保留未保存的修改？",x+24,y+12,w-75,42,18,theme.ink,650);
     button(u,"dismiss","close","",x+w-49,y+16,32,32,dismiss);
@@ -510,8 +547,13 @@ void Sprig::dialog(Ui& u){
         u.rect("link").position(x+24,y+300).size(measure(repository,13)+4,30).color(clear)
             .accessibleName(repository).onClick([]{eui::platform::openUrl("https://"+repository);}).build();
     } else {
-        label(u,"modal.line1",remove?managedFolder.path:"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
-        label(u,"modal.line2",remove?"只清除此目录的索引和收藏，原图保留。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
+        for(int i=0;i<int(lines.size());++i)
+            label(u,"remove.path."+to_string(i),lines[i],x+24,y+58+20*i,w-48,21,13,theme.gray);
+        y+=extra;
+        const auto count=to_string(managedFolder.nodes)+" 个目录，"+to_string(managedFolder.indexed)+" 张照片";
+        const bool hidden=managedFolder.nodes>managedFolder.descendants+1;
+        label(u,"modal.line1",remove?"共 "+count+(hidden?"（含已排除项）":""):"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
+        label(u,"modal.line2",remove?"将清除索引和收藏，磁盘中的文件夹和原图都会保留。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
         button(u,"cancel","","取消",x+20,y+146,68,36,dismiss,Soft);
         if(!remove) button(u,"discard","","放弃修改",x+w-206,y+146,85,36,[this]{
             auto next=std::move(after); modal=Modal::None; finish(); if(next) next();
@@ -519,12 +561,13 @@ void Sprig::dialog(Ui& u){
         button(u,"ok","",remove?"确认移除":"保存副本",x+w-112,y+146,91,36,[this,remove]{
             if(remove){
                 modal=Modal::None;
-                auto removeAlbum=[this,id=managedFolder.id]{
-                    prefs.forgetAlbum(id);
+                auto selected=library.folder(root);
+                const bool affected=selected && selected->source==managedFolder.id;
+                auto removeAlbum=[this,id=managedFolder.id,affected]{
                     library.remove(id);
-                    if(root==id) browse(0,false);
+                    if(affected) browse(0,false);
                 };
-                if(root==managedFolder.id) check(removeAlbum);
+                if(affected) check(removeAlbum);
                 else removeAlbum();
             }
             else if(save()){auto next=std::move(after);modal=Modal::None;if(next) next();}

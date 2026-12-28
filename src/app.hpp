@@ -69,7 +69,7 @@ struct Options {
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };
-enum class Modal { None, Settings, AddAlbum, ManageAlbum, Remove, Unsaved, Date };
+enum class Modal { None, Settings, AddAlbum, AlbumMenu, RenameAlbum, Exclusions, Remove, Unsaved, Date };
 enum class Tool { Move, Crop, Pen, Mosaic };
 struct Crop {
     float x=0,y=0,w=0,h=0;
@@ -113,7 +113,9 @@ struct Sprig {
     void addAlbumDialog(Ui&);
     void finishImport(bool accept);
     void dismissDialog();
-    void manageAlbum(Ui&);
+    void albumMenu(Ui&);
+    void renameAlbum(Ui&);
+    void excludedFolders(Ui&);
     void dialog(Ui&);
     void album(Ui&);
     void albumBar(Ui&,float margin,float right,int first);
@@ -175,8 +177,9 @@ struct Sprig {
     string query, message;
     double expires=0;
     Modal modal=Modal::None;
-    Subfolders importMode=Subfolders::Include;
-    bool applyRemaining=false, importConflict=false, includeChildren=true;
+    Subfolders importMode=Subfolders::Tree;
+    bool applyRemaining=false, importConflict=false;
+    float albumMenuY=0, exclusionsScroll=0;
     Folder managedFolder;
     string albumName;
     bool focusAlbumName=false;

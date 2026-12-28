@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace sprig {
@@ -25,12 +26,20 @@ struct Photo {
     }
 };
 
-enum class Subfolders { Include, Ignore, Separate };
+enum class Subfolders { Include, Ignore, Tree };
 
 struct Folder {
     int id = 0;
     std::string path, name; // name is the album's display name
-    bool offline = false, recursive = true;
+    Subfolders mode = Subfolders::Include;
+    int parent = 0, source = 0; // source owns the only scanner for this tree
+    int depth = 0, direct = 0, total = 0, descendants = 0;
+    int indexed = 0, nodes = 1; // counts include excluded branches for removal
+    int scope = -1; // automatic until the user chooses local (0) or subtree (1)
+    bool offline = false, collapsed = false, excluded = false;
+    bool aggregate() const {
+        return mode == Subfolders::Tree ? (scope < 0 ? !direct : scope != 0) : mode == Subfolders::Include;
+    }
     std::string folderName() const;
     bool hasAlbumBelow(const std::vector<Folder>& folders) const;
 };
@@ -48,7 +57,9 @@ public:
     std::deque<std::vector<std::string>> choices;
     void add(std::string path, Subfolders mode = Subfolders::Include);
     void addBatch(std::vector<std::string> paths, Subfolders mode);
-    void setRecursive(int id, bool recursive);
+    void setScope(int id, bool includeChildren);
+    void collapse(int id, bool collapsed, bool subtree = false);
+    void exclude(int id, bool excluded);
     void setAlbumName(int id, std::string name); // empty restores the folder name
     void remove(int id); // index only
     void refresh(int id = 0);
@@ -58,17 +69,28 @@ public:
 
     const std::vector<Photo>& photos() const { return *visible_; }
     std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }
-    const std::vector<Folder>& folders() const { return folders_; }
+    // Preorder includes folded descendants. The sidebar only needs visible rows.
+    const std::vector<Folder>& folders() const { return tree_->albums; }
+    const std::vector<Folder>& exclusions() const { return tree_->exclusions; }
+    const std::vector<std::size_t>& sidebar() const { return tree_->sidebar; }
+    const Folder* folder(int id) const;
+    bool inBranch(int id, int ancestor) const;
     bool ready = false, busy = false, paused = false, discovering = false;
     int scanned = 0;
     std::string message; // notification for this poll only
     int added = 0;       // added or already indexed root ID for this poll only
+    std::vector<int> forgotten; // drop scroll positions only for deleted nodes
     std::uint64_t revision = 0; // changes only when photos() changes
 
 private:
     using Photos = std::vector<Photo>;
     std::shared_ptr<const Photos> visible_ = std::make_shared<Photos>();
-    std::vector<Folder> folders_;
+    struct Tree {
+        std::vector<Folder> albums, exclusions;
+        std::vector<std::size_t> sidebar;
+        std::unordered_map<int,std::size_t> index;
+    };
+    std::shared_ptr<const Tree> tree_ = std::make_shared<Tree>();
     struct Worker;
     std::unique_ptr<Worker> worker_;
 };

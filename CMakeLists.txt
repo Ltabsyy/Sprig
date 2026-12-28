@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
-project(Sprig VERSION 0.8.0 LANGUAGES C CXX)
+project(Sprig VERSION 0.8.1 LANGUAGES C CXX)
 option(SPRIG_ENABLE_LOGGING "Write live session diagnostics under SprigData/logs" OFF)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,7 +58,7 @@ configure_file(cmake/branding.hpp.in generated/branding.hpp @ONLY)
 add_executable(sprig_icon EXCLUDE_FROM_ALL tools/make_icon.cpp)
 target_link_libraries(sprig_icon PRIVATE sprig_core png_static)
 target_include_directories(sprig_icon PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set(SPRIG_UI_SOURCES src/main.cpp src/platform.cpp src/frame.cpp src/images.cpp src/sampler.cpp src/ui.cpp src/album.cpp src/viewer.cpp src/edit_ui.cpp)
+set(SPRIG_UI_SOURCES src/main.cpp src/platform.cpp src/frame.cpp src/images.cpp src/sampler.cpp src/ui.cpp src/album_menu.cpp src/album.cpp src/viewer.cpp src/edit_ui.cpp)
 # Some localized MSVC installations report /showIncludes in a different
 # encoding from Ninja's detected prefix. Keep the shared UI layout in sync.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")

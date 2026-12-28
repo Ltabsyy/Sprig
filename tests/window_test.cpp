@@ -80,7 +80,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static fs::path scrollFolder;
     static fs::path trip,outing;
     static std::size_t beforeImport=0;
-    static int tripId=0;
+    static int tripId=0,outingId=0,nightId=0,bridgeId=0;
     static int scrollRoot=0;
     static float albumY=0,allY=0,favoritesY=0;
     static int normalW=0,normalH=0;
@@ -515,9 +515,14 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!row || !more || !ui.find("all") || row->color.g!=theme.mint.g || row->width.value!=ui.find("all")->width.value ||
            more->x+more->width.value>row->x+row->width.value || ui.find(id+".remove"))
             return fail("selected album must include the management button");
-        if(!click((id+".more").c_str()) || a.modal!=Modal::ManageAlbum) return fail("album management");
+        if(!click((id+".more").c_str()) || a.modal!=Modal::AlbumMenu) return fail("album management");
     }else if(stage==30){
         if(now()-stageStarted<.12) return 0;
+        if(a.modal==Modal::AlbumMenu){
+            if(!ui.find("album.open") || !click("album.rename")) return fail("rename from album menu");
+            stageStarted=now();
+            return 0;
+        }
         captureStage("manage-album");
         auto field=ui.find("album.name.hit");
         if(!field || !field->onTextInput || !field->onKeyEvent || !ui.isFocused("album.name.hit"))
@@ -560,7 +565,11 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!dir || !dir->onContextMenu) return fail("album context action");
         dir->onContextMenu({},{});
     }else if(stage==38){
-        if(a.modal!=Modal::ManageAlbum || !click("album.reset") || a.albumName!=a.managedFolder.folderName() ||
+        if(a.modal==Modal::AlbumMenu){
+            if(!click("album.rename")) return fail("rename via context menu");
+            return 0;
+        }
+        if(a.modal!=Modal::RenameAlbum || !click("album.reset") || a.albumName!=a.managedFolder.folderName() ||
            !click("album.save")) return fail("restore folder name");
     }else if(stage==39){
         const auto& f=a.library.folders().front();
@@ -881,82 +890,140 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             for(const auto& dir:{folder,folder/fs::u8path("夜景")})
                 fs::copy_file(fs::u8path(a.library.photos().front().path),dir/"a.jpg");
         }
+        const auto bridge=trip/fs::u8path("夜景/断桥");
+        fs::create_directories(bridge);
+        fs::copy_file(trip/"a.jpg",bridge/"b.jpg");
         a.receive({trip.u8string()});
     }else if(stage==85){
         if(a.modal!=Modal::AddAlbum || now()-stageStarted<.15) return 0;
-        if(!ui.find("import.include.dot") || ui.find("import.remaining") || !ui.find("import.add"))
+        if(!ui.find("import.tree.dot") || ui.find("import.remaining") || !ui.find("import.add"))
             return fail("initial folder choice");
         captureStage("subfolders");
-        press(Key::Down);
+        press(Key::Up);
         if(a.importMode!=Subfolders::Ignore) return fail("keyboard folder choice");
         press(Key::Escape);
         if(a.modal!=Modal::None || !a.library.choices.empty()) return fail("cancel folder import");
         a.receive({trip.u8string(),outing.u8string()});
     }else if(stage==86){
         if(a.modal!=Modal::AddAlbum) return 0;
-        if(a.library.folders().size()!=beforeImport || !click("import.separate") || !click("import.remaining"))
+        if(a.library.folders().size()!=beforeImport || !click("import.tree") || !click("import.remaining"))
             return fail("batch folder choice");
         a.prefs.dark=true;
     }else if(stage==87){
         if(now()-stageStarted<.2) return 0;
-        if(!ui.find("import.separate.dot") || !ui.find("import.tick")) return fail("batch selections");
+        if(!ui.find("import.tree.dot") || !ui.find("import.tick")) return fail("batch selections");
         captureStage("subfolders-dark");
         if(!click("import.add") || !a.library.choices.empty()) return fail("confirm batch import");
         a.prefs.dark=false;
     }else if(stage==88){
-        if(a.library.folders().size()!=beforeImport+4 || a.library.photos().size()!=1) return 0;
-        if(a.message!="已创建 4 个独立相册") return fail("batch album count");
+        if(a.library.folders().size()!=beforeImport+5 || a.library.photos().size()!=1) return 0;
         for(std::size_t i=beforeImport;i<a.library.folders().size();++i){
             const auto& folder=a.library.folders()[i];
-            if(folder.recursive) return fail("non-local album created by split");
+            if(folder.mode!=Subfolders::Tree || folder.collapsed) return fail("tree mode or initial expansion");
             if(folder.name=="旅行") tripId=folder.id;
+            if(folder.name=="秋游") outingId=folder.id;
+            if(folder.name=="断桥") bridgeId=folder.id;
+            if(folder.parent==tripId && tripId) nightId=folder.id;
         }
-        if(!tripId || a.modal!=Modal::None) return fail("flat album list");
+        if(!tripId || !outingId || !nightId || !bridgeId || a.modal!=Modal::None) return fail("tree import");
+        if(auto seek=ui.find("dirs.seek")){
+            if(!seek->onDrag) return fail("missing sidebar seek");
+            core::dsl::DragEvent drag;
+            drag.y=(seek->y+seek->height.value)*a.dpi;
+            seek->onDrag(drag);
+            if(a.folderScroll<=0) return fail("sidebar drag");
+        }
         a.folderScroll=0;
+        a.browse(tripId,false);
     }else if(stage==89){
-        if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("manage parent album");
+        if(now()-stageStarted<.25) return 0;
+        const auto row="dir"+to_string(tripId);
+        auto parent=ui.find(row+".ico"),child=ui.find("dir"+to_string(nightId)+".ico");
+        auto nested=ui.find("dir"+to_string(bridgeId)+".ico");
+        if(!parent || !child || !nested || parent->x>=child->x || child->x>=nested->x || a.library.photos().size()!=1)
+            return fail("tree row indentation or local default");
+        captureStage("tree");
+        if(!click((row+".arrow").c_str())) return fail("fold parent");
     }else if(stage==90){
-        if(now()-stageStarted<.15) return 0;
-        if(!disabled("album.recursive")) return fail("overlapping recursive scope allowed");
-        captureStage("scope-conflict");
-        if(!click("cancel")) return fail("cancel manage");
-        if(!click(("dir"+to_string(a.library.folders()[beforeImport+1].id)+".more").c_str()))
-            return fail("manage child album");
+        if(!a.library.folder(tripId)->collapsed) return 0;
+        if(a.root!=tripId || ui.find("dir"+to_string(nightId)) || a.library.photos().size()!=1)
+            return fail("fold changed the selected album or contents");
+        if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("parent menu");
     }else if(stage==91){
-        if(!click("album.recursive") || !click("album.save")) return fail("toggle child scope");
+        if(now()-stageStarted<.15) return 0;
+        auto menu=ui.find("album.menu");
+        if(!menu || menu->y+menu->height.value>a.height || !ui.find("album.local.check") ||
+           !ui.find("album.expand") || !ui.find("album.fold") || ui.find("album.exclude") ||
+           !ui.find("album.aggregate.count") || ui.find("album.aggregate.count")->text!="3") return fail("tree menu");
+        captureStage("tree-menu");
+        if(!click("album.aggregate")) return fail("include descendants");
     }else if(stage==92){
-        if(!a.library.folders()[beforeImport+1].recursive) return 0;
-        a.receive({trip.u8string()});
+        if(a.library.photos().size()!=3) return 0;
+        if(!a.library.folder(tripId)->collapsed || a.library.folder(nightId)->aggregate()) return fail("scope affected another node");
+        if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("reopen parent menu");
     }else if(stage==93){
-        if(a.modal!=Modal::AddAlbum || now()-stageStarted<.15) return 0;
-        if(!disabled("import.include") || !ui.find("import.separate.dot"))
-            return fail("repeat import offered an overlapping merge");
-        captureStage("repeat-import");
-        press(Key::Down);
-        if(a.importMode!=Subfolders::Ignore) return fail("keyboard selected disabled merge");
-        press(Key::Up);
-        if(a.importMode!=Subfolders::Separate) return fail("keyboard selected disabled merge");
-        press(Key::Escape);
-        a.browse(0,false);
-        for(std::size_t i=beforeImport;i<a.library.folders().size();++i)
-            a.library.remove(a.library.folders()[i].id);
+        if(!ui.find("album.aggregate.check") || !click("album.expand")) return fail("expand subtree");
     }else if(stage==94){
+        if(a.library.folder(tripId)->collapsed || now()-stageStarted<.25) return 0;
+        captureStage("tree-summary");
+        const auto child="dir"+to_string(nightId);
+        if(!click(child.c_str()) || !click((child+".more").c_str())) return fail("select child");
+        a.prefs.dark=true;
+    }else if(stage==95){
+        if(now()-stageStarted<.2) return 0;
+        if(a.library.photos().size()!=1 || ui.find("folder.remove") || !ui.find("album.exclude"))
+            return fail("child actions");
+        captureStage("tree-child");
+        if(!click("album.exclude") || a.root!=tripId) return fail("exclude selected branch");
+        a.prefs.dark=false;
+    }else if(stage==96){
+        if(a.library.exclusions().size()!=1 || a.library.photos().size()!=1) return 0;
+        if(a.library.folder(nightId) || !click(("dir"+to_string(tripId)+".more").c_str()))
+            return fail("excluded child visible");
+    }else if(stage==97){
+        if(!click("album.exclusions")) return fail("open exclusion manager");
+    }else if(stage==98){
+        if(now()-stageStarted<.2) return 0;
+        captureStage("excluded");
+        if(!click(("restore."+to_string(nightId)).c_str())) return fail("restore exclusion");
+    }else if(stage==99){
+        if(!a.library.exclusions().empty() || a.library.photos().size()!=3) return 0;
+        press(Key::Escape);
+        const auto child="dir"+to_string(nightId);
+        if(!click(child.c_str()) || !click(("dir"+to_string(tripId)+".more").c_str()))
+            return fail("restored child not available");
+    }else if(stage==100){
+        if(!click("folder.remove")) return fail("remove entire tree");
+    }else if(stage==101){
+        if(now()-stageStarted<.15) return 0;
+        auto line=ui.find("modal.line1");
+        if(!line || line->text.find("3 个目录，3 张照片")==string::npos || !ui.find("remove.path.0")) return fail("removal summary");
+        captureStage("remove-tree");
+        if(!click("ok") || a.root) return fail("remove while viewing child");
+    }else if(stage==102){
+        if(a.library.folders().size()!=beforeImport+2) return 0;
+        if(a.library.folder(nightId) || !a.library.folder(outingId) || !fs::exists(trip/"a.jpg"))
+            return fail("unexpected effects of tree removal");
+        a.library.remove(outingId);
+    }else if(stage==103){
         if(a.library.folders().size()!=beforeImport) return 0;
         a.receive({trip.u8string()});
-    }else if(stage==95){
+    }else if(stage==104){
         if(a.modal!=Modal::AddAlbum) return 0;
-        press(Key::Down);
+        press(Key::Up);
         press(Key::Enter);
         if(a.modal!=Modal::None || !a.library.choices.empty()) return fail("keyboard confirm");
-    }else if(stage==96){
+    }else if(stage==105){
         if(a.library.busy || a.library.folders().size()!=beforeImport+1 || a.library.photos().size()!=1) return 0;
         auto& folder=a.library.folders().back();
-        if(folder.recursive || folder.id!=a.root || a.library.photos().front().root!=folder.id)
+        if(folder.mode!=Subfolders::Ignore || folder.id!=a.root || a.library.photos().front().root!=folder.id)
             return fail("only current folder");
         a.browse(0,false);
         a.library.remove(folder.id);
-    }else if(stage==97){
+    }else if(stage==106){
         if(a.library.folders().size()!=beforeImport) return 0;
+        fs::remove(trip/fs::u8path("夜景/断桥/b.jpg"));
+        fs::remove(trip/fs::u8path("夜景/断桥"));
         for(const auto& folder:{trip,outing}){
             const auto child=folder/fs::u8path("夜景");
             fs::remove(child/"a.jpg");

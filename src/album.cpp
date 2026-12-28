@@ -122,7 +122,7 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
                [this]{datePrefix.clear();dateScroll=0;modal=Modal::Date;},Soft);
     }
     string title=favorites?"我的收藏":"所有照片";
-    for(const auto& f:library.folders()) if(root==f.id) title=f.name;
+    if(const auto* f=library.folder(root)) title=f->name;
     const float titleSpace=x-margin-10;
     const float textSize=compact?19.f:23.f;
     const string count=to_string(total)+" 张";

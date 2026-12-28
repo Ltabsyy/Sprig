@@ -10,6 +10,7 @@ struct Profile;
 Profile defaultProfile();
 void startupError(const std::string& message);
 std::string picturesFolder();
+bool openFolder(const std::string& path);
 void fileInfo(const std::string&,std::uint64_t&,std::string&,std::string&);
 std::string humanSize(std::uint64_t bytes);
 bool ctrlDown();

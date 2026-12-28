@@ -61,9 +61,9 @@ int main(){
     assert(chooseProfile(blocked).folder.empty() && fs::is_regular_file(blocked/"SprigData"));
     assert(chooseProfile({}).folder.empty() && chooseProfile("relative").folder.empty());
     Preferences opts;
-    opts.showNames=true;
-    assert(opts.load(user) && !opts.grouped && opts.timeline && opts.collapsed && opts.tile==120);
-    assert(!opts.showNames && !opts.dark && !opts.order.ascending && opts.order.key==SortKey::Modified);
+    assert(!opts.load(user) && opts.railWidth==240);
+    opts.collapsed=true;
+    opts.railWidth=306;
     opts.showNames=opts.dark=true;
     opts.position(17,false)={8,Photo{"sample.jpg"}.pathKey(),.33333334f};
     opts.order={SortKey::Name,true};
@@ -77,7 +77,7 @@ int main(){
     assert(chooseProfile(portable).folder==expected.u8string());
     Preferences restored;
     assert(restored.load(expected) && restored.tile==88 && restored.showNames && restored.dark);
-    assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed);
+    assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed && restored.railWidth==306);
     assert(restored.position(17,false).offset==-.6875f);
     assert(restored.position(0,true).index==11 && restored.position(0,false).index==18);
     restored.order={};
@@ -87,11 +87,11 @@ int main(){
     assert(restored.position(17,false).index==-1);
     restored.order={SortKey::Name,true};
     assert(restored.position(17,false).index==-1 && restored.position(0,true).index==11);
-    write(expected/"neo.ini","88 0 1 1\n1 1 1 1\n");
-    assert(restored.load(expected) && restored.position(0,false).index==-1 && restored.dark);
-    write(expected/"neo.ini","88 0 1 1\n1 1 1 1\n0 3 13 12 1.5\n0 3 20");
-    assert(restored.load(expected) && restored.position(0,false).index==-1);
-    write(expected/"neo.ini","99 1 0 0\n0 1");
+    write(expected/"settings.ini","88 0 1 1 500\n1 1 1 1\n");
+    assert(restored.load(expected) && restored.position(0,false).index==-1 && restored.dark && restored.railWidth==340);
+    write(expected/"settings.ini","88 0 1 1 42\n1 1 1 1\n0 3 13 12 1.5\n0 3 20");
+    assert(restored.load(expected) && restored.position(0,false).index==-1 && restored.railWidth==196);
+    write(expected/"settings.ini","99 1 0 0 250\n0 1");
     assert(!restored.load(expected) && restored.tile==88 && restored.dark);
 
     // The earlier Zhitou-1 format has quoted UTF-8 paths, including spaces.

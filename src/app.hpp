@@ -9,6 +9,7 @@
 #include <filesystem>
 
 namespace components { struct InputStyle; }
+struct GLFWcursor;
 
 namespace sprig {
 using std::string;
@@ -107,6 +108,7 @@ struct Sprig {
     ~Sprig();
     void compose(Ui&,const eui::Screen&);
     void sidebar(Ui&,bool revealAlbum);
+    void sidebarSplitter(Ui&);
     void hover(const string& id,bool over);
     void hint(Ui&,const string& source,const string& text);
     void showHint(Ui&,const string& text,float center,float top,float bottom,bool beside=false);
@@ -171,6 +173,12 @@ struct Sprig {
     Library library;
     Images images;
     float width=0,height=0,rail=0,dpi=1,folderScroll=0;
+    struct {
+        GLFWcursor* cursor=nullptr;
+        bool hot=false, pressed=false, moved=false, active=false;
+        float origin=0, grab=0;
+        double lastClick=0;
+    } split;
     bool viewing=false;
     int root=0;
     bool favorites=false, focusSearch=false;
@@ -178,7 +186,7 @@ struct Sprig {
     double expires=0;
     Modal modal=Modal::None;
     Subfolders importMode=Subfolders::Tree;
-    bool applyRemaining=false, importConflict=false;
+    bool applyRemaining=false, revealRoot=false;
     float albumMenuY=0, exclusionsScroll=0;
     Folder managedFolder;
     string albumName;

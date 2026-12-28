@@ -22,6 +22,8 @@ struct AlbumPosition {
 };
 
 struct Preferences {
+    static constexpr int railMin = 196, railDefault = 240, railMax = 340;
+    int railWidth = railDefault;
     int tile = 198;
     bool grouped = true, timeline = true, collapsed = false;
     bool dark = false, showNames = false;

@@ -79,7 +79,8 @@ void subfolders(const fs::path& base) {
         lib.add(lib.choices.front().front(), Subfolders::Tree);
         lib.choices.pop_front();
         waitFor(lib, "tree", [&]{ return !lib.busy && lib.photos().size()==3; });
-        assert(lib.folders().size()==4 && lib.sidebar().size()==4);
+        assert(lib.folders().size()==4 && lib.sidebar().size()==3);
+        assert(lib.sidebar()[2]==3 && lib.folders()[3].name=="苏州-夜景");
         const auto& nodes = lib.folders();
         root = nodes[0].id;
         middle = nodes[2].id;
@@ -87,7 +88,7 @@ void subfolders(const fs::path& base) {
         assert(nodes[0].total==3 && nodes[0].direct==1 && nodes[0].descendants==3);
         assert(nodes[1].name=="杭州" && nodes[1].parent==root);
         assert(nodes[2].name=="苏州" && nodes[2].parent==root && nodes[2].aggregate());
-        assert(nodes[3].depth==2 && nodes[3].parent==middle && nodes[3].source==root);
+        assert(nodes[3].parent==middle && nodes[3].source==root);
         filter(lib, root, false, "");
         assert(lib.photos().size()==1 && lib.photos()[0].name=="cover.jpg");
         filter(lib, middle, false, "");
@@ -101,28 +102,26 @@ void subfolders(const fs::path& base) {
         lib.setScope(root, true);
         waitFor(lib, "summary without scanning", [&]{ return lib.paused && lib.photos().size()==3; });
         assert(!lib.busy && !lib.folder(middle)->aggregate());
-        lib.collapse(middle, true);
-        waitFor(lib, "fold", [&]{ return lib.sidebar().size()==3; });
+        lib.collapse(root, true);
+        waitFor(lib, "fold", [&]{ return lib.sidebar().size()==1; });
         assert(lib.photos().size()==3);
         lib.pause(false);
-        lib.add(child.u8string(), Subfolders::Tree);
+        lib.add(parent.u8string(), Subfolders::Tree);
         waitFor(lib, "duplicate source", [&]{ return lib.added==root && !lib.message.empty(); });
         assert(lib.folders().size()==4);
     }
     {
         Library lib(profile);
         waitFor(lib, "tree restart", [&]{ return lib.ready && !lib.busy; });
-        assert(lib.sidebar().size()==3 && lib.folder(leaf)->name=="夜色");
+        assert(lib.sidebar().size()==1 && lib.folder(leaf)->name=="夜色");
         assert(lib.folder(root)->aggregate() && !lib.folder(middle)->aggregate());
         filter(lib, root, false, "夜色");
         assert(lib.photos().size()==1 && lib.photos()[0].favorite);
         lib.setAlbumName(middle, "姑苏");
         filter(lib, root, false, "姑苏");
         assert(lib.photos().size()==1 && lib.photos()[0].root==leaf);
-        lib.collapse(root, true, true);
-        waitFor(lib, "fold all", [&]{ return lib.sidebar().size()==1; });
-        lib.collapse(root, false, true);
-        waitFor(lib, "expand all", [&]{ return lib.sidebar().size()==4; });
+        lib.collapse(root, false);
+        waitFor(lib, "expand", [&]{ return lib.sidebar().size()==3; });
         lib.exclude(middle, true);
         waitFor(lib, "exclude", [&]{ return lib.exclusions().size()==1 && lib.photos().empty(); });
         assert(lib.folders().size()==2 && lib.folder(root)->total==2);
@@ -174,6 +173,7 @@ void subfolders(const fs::path& base) {
         lib.favorite(fs::canonical(star).u8string());
         lib.setScope(root, false);
         waitFor(lib, "local only", [&]{ return !lib.busy && lib.photos().size()==1; });
+        assert(lib.folder(root)->indexed==4 && lib.folder(root)->hidden==3);
         lib.setScope(root, true);
         waitFor(lib, "merge again", [&]{ return !lib.busy && lib.photos().size()==4; });
         filter(lib, root, true, "");
@@ -183,11 +183,144 @@ void subfolders(const fs::path& base) {
         waitFor(lib, "leaf without prompt", [&]{ return !lib.busy && lib.folders().size()==2; });
         assert(lib.choices.empty());
         lib.setScope(root, true);
-        waitFor(lib, "avoid overlap", [&]{ return !lib.message.empty(); });
-        assert(lib.folder(root)->mode==Subfolders::Ignore);
+        waitFor(lib, "allow overlap", [&]{ return !lib.busy && lib.folder(root)->aggregate(); });
+        filter(lib,0,false,"");
+        assert(lib.photos().size()==4);
         lib.remove(root);
         waitFor(lib, "remove shallow source", [&]{ return lib.folders().size()==1; });
         assert(lib.folders().front().name=="杭州");
+    }
+}
+
+void sharedAlbums(const fs::path& base) {
+    using sprig::Subfolders;
+    const auto profile = (base/"shared-profile").u8string();
+    const auto trip = base/fs::u8path("江南");
+    const auto city = trip/fs::u8path("杭州");
+    const auto lake = city/fs::u8path("西湖");
+    const auto bridge = lake/fs::u8path("断桥");
+    const auto sibling = trip/fs::u8path("杭州湾");
+    fs::create_directories(bridge);
+    fs::create_directories(sibling);
+    write(trip/"trip.jpg");
+    write(city/"city.jpg");
+    write(bridge/"bridge.jpg");
+    write(sibling/"bay.jpg");
+    const auto star=fs::canonical(bridge/"bridge.jpg").u8string();
+    const auto path=fs::canonical(city).u8string();
+    int root=0, child=0, independent=0, nested=0;
+    {
+        Library lib(profile);
+        lib.add(trip.u8string(),Subfolders::Tree);
+        waitFor(lib,"first tree",[&]{return !lib.busy && lib.photos().size()==4;});
+        root=lib.folders().front().id;
+        child=lib.folders()[1].id;
+        nested=lib.folders()[3].id;
+        assert(lib.folder(nested)->name=="杭州-西湖-断桥" && lib.sidebar().size()==4);
+        lib.setAlbumName(nested,"长桥");
+        waitFor(lib,"rename relative child",[&]{return lib.folder(nested)->name=="长桥";});
+        lib.setAlbumName(nested,"");
+        waitFor(lib,"restore relative name",[&]{return lib.folder(nested)->name=="杭州-西湖-断桥";});
+        assert(!lib.topLevel(path));
+        lib.favorite(star);
+        lib.setAlbumName(child,"我的杭州");
+        lib.setScope(child,true);
+        lib.inspect({path});
+        waitFor(lib,"prompt even when already indexed",[&]{return !lib.choices.empty();});
+        lib.add(lib.choices.front().front(),Subfolders::Tree);
+        lib.choices.pop_front();
+        waitFor(lib,"independent child",[&]{return !lib.busy && lib.topLevel(path);});
+        independent=lib.topLevel(path);
+        assert(independent!=child && lib.folder(independent)->name=="杭州");
+        assert(lib.folder(independent)->total==2 && !lib.folder(independent)->aggregate());
+        assert(lib.folder(child)->aggregate() && lib.folder(child)->name=="我的杭州");
+        assert(lib.photos().size()==4 && !lib.inBranch(independent,root));
+        assert(lib.folders().back().name=="西湖-断桥");
+        filter(lib,independent,false,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].root==independent);
+        filter(lib,child,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].root==nested);
+        filter(lib,0,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].path==star);
+        filter(lib,0,false,"杭州-西湖-断桥");
+        assert(lib.photos().size()==1);
+        lib.setAlbumName(independent,"周末");
+        lib.collapse(root,true);
+        filter(lib,0,false,"周末");
+        assert(lib.photos().size()==2 && lib.sidebar().size()==3);
+        lib.inspect({path});
+        waitFor(lib,"duplicate top-level",[&]{return lib.added==independent;});
+        assert(lib.choices.empty() && lib.folders().size()==8);
+    }
+    {
+        Library lib(profile);
+        waitFor(lib,"overlap restart",[&]{return lib.ready && !lib.busy;});
+        assert(lib.folder(root)->collapsed && lib.folder(independent)->name=="周末");
+        assert(!lib.folder(independent)->aggregate() && lib.folder(child)->aggregate());
+        lib.setScope(independent,true);
+        filter(lib,independent,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].favorite);
+        lib.exclude(child,true);
+        waitFor(lib,"private exclusion",[&]{return !lib.folder(child);});
+        assert(lib.photos().size()==1 && lib.photos()[0].path==star);
+        filter(lib,0,false,"");
+        assert(lib.photos().size()==4 && lib.folder(root)->total==2);
+        lib.favorite(star);
+        lib.exclude(child,false);
+        filter(lib,child,true,"");
+        assert(lib.photos().empty());
+        lib.favorite(star);
+        lib.remove(root);
+        waitFor(lib,"preserve independent root",[&]{return !lib.busy && lib.folders().size()==3;});
+        assert(lib.folder(independent)->name=="周末" && lib.exclusions().empty());
+        filter(lib,0,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].path==star);
+        // Import a parent after its child, then remove the old source before
+        // the new scanner has a chance to run.
+        lib.pause(true);
+        lib.add(trip.u8string(),Subfolders::Include);
+        lib.remove(independent);
+        waitFor(lib,"overlapping parent while paused",[&]{return lib.paused && lib.folders().size()==1;});
+        assert(lib.photos().size()==1 && lib.photos()[0].path==star);
+        filter(lib,0,false,"");
+        lib.pause(false);
+        waitFor(lib,"parent scan",[&]{return !lib.busy && lib.photos().size()==4;});
+    }
+    {
+        Library lib(profile);
+        waitFor(lib,"parent restart",[&]{return lib.ready && !lib.busy;});
+        const auto parent=lib.folders().front().id;
+        lib.pause(true);
+        lib.add(path,Subfolders::Tree);
+        lib.remove(parent);
+        filter(lib,0,true,"");
+        assert(lib.paused && lib.photos().size()==1 && lib.photos()[0].path==star);
+        assert(lib.folders().size()==3 && lib.folder(lib.topLevel(path))->total==2);
+        lib.pause(false);
+        lib.add(trip.u8string(),Subfolders::Tree);
+        waitFor(lib,"parent tree last",[&]{return !lib.busy && lib.folders().size()==8;});
+        lib.remove(lib.topLevel(path));
+        waitFor(lib,"remove independent",[&]{return lib.folders().size()==5;});
+        assert(lib.photos().size()==1 && lib.photos()[0].favorite && fs::exists(bridge/"bridge.jpg"));
+        lib.pause(true);
+        lib.add(path,Subfolders::Ignore);
+        waitFor(lib,"local overlap",[&]{return lib.paused && lib.topLevel(path);});
+        const auto local=lib.topLevel(path);
+        assert(lib.folder(local)->direct==1);
+        lib.setScope(local,true);
+        lib.remove(lib.folders().front().id);
+        filter(lib,0,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].path==star && lib.folder(local)->total==2);
+        lib.setScope(local,false);
+        waitFor(lib,"hide while paused",[&]{return lib.photos().empty();});
+    }
+    {
+        Library lib(profile);
+        waitFor(lib,"hidden restart",[&]{return lib.ready && !lib.busy;});
+        assert(lib.photos().size()==1 && lib.folders()[0].indexed==2 && lib.folders()[0].hidden==1);
+        lib.setScope(lib.folders()[0].id,true);
+        filter(lib,0,true,"");
+        assert(lib.photos().size()==1 && lib.photos()[0].path==star);
     }
 }
 
@@ -209,7 +342,8 @@ void bulkImport(const fs::path& base) {
     lib.pause(false);
     waitFor(lib, "bulk import", [&]{ return !lib.busy && !lib.paused; });
     assert(lib.folders().size()==2*albums+1 && lib.photos().size()==albums*8);
-    assert(lib.folders()[5].name=="2" && lib.folders().back().name=="same");
+    assert(lib.folders()[5].name=="2" && lib.folders().back().name=="127-same");
+    assert(lib.sidebar().size()==albums+1);
     const auto first = lib.folders().front().id;
     const auto last = lib.folders().back().id;
     filter(lib, last, false, {});
@@ -226,6 +360,7 @@ void bulkImport(const fs::path& base) {
 int main() {
     Fixture fixture;
     subfolders(fixture.base);
+    sharedAlbums(fixture.base);
     bulkImport(fixture.base);
     const auto profile = (fixture.base / fs::u8path("数据")).u8string();
     const auto trip = fixture.base / fs::u8path("旅行");
@@ -268,10 +403,10 @@ int main() {
         date = lib.photos().back().day;
         assert(date.size() == 10 && date[4] == '-');
         lib.add(nested.u8string());
-        waitFor(lib, "nested overlap", [&]{ return lib.added == id && !lib.message.empty(); });
-        lib.add(fixture.base.u8string());
-        waitFor(lib, "parent overlap", [&]{ return !lib.added && !lib.message.empty(); });
-        assert(lib.folders().size() == 1);
+        waitFor(lib, "nested overlap", [&]{ return !lib.busy && lib.folders().size()==2; });
+        assert(lib.photos().size()==count+1);
+        lib.remove(lib.folders()[1].id);
+        waitFor(lib, "drop nested", [&]{ return lib.folders().size()==1; });
         lib.add(other.u8string());
         waitFor(lib, "second root", [&]{ return !lib.busy && lib.photos().size() == count+2; });
         assert(lib.folders().size() == 2);

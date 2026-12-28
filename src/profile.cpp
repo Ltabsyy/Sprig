@@ -20,24 +20,20 @@ void Preferences::forgetAlbum(int root) {
 }
 
 bool Preferences::load(const fs::path& folder) {
-    std::ifstream in(folder/"neo.ini");
+    std::ifstream in(folder/"settings.ini");
     Preferences next;
-    if (!(in >> next.tile >> next.grouped >> next.timeline >> next.collapsed)) return false;
+    bool name;
+    if (!(in >> next.tile >> next.grouped >> next.timeline >> next.collapsed >> next.railWidth
+             >> next.dark >> next.showNames >> name >> next.order.ascending)) return false;
     next.tile = std::clamp(next.tile, 32, 384);
-    // The original Sprig preferences contained just these first four values.
-    in >> std::ws;
-    if (!in.eof()) {
-        bool name;
-        if (!(in >> next.dark >> next.showNames >> name >> next.order.ascending)) return false;
-        next.order.key = name ? SortKey::Name : SortKey::Modified;
-        // Older files end after the display preferences. A damaged trailing
-        // position must not make the rest of the settings unreadable.
-        int album, sort;
-        AlbumPosition p;
-        while (in >> album >> sort >> p.index >> p.pathKey >> p.offset) {
-            if (album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
-                next.positions[{album,sort}] = p;
-        }
+    next.railWidth = std::clamp(next.railWidth, railMin, railMax);
+    next.order.key = name ? SortKey::Name : SortKey::Modified;
+    // A damaged trailing position must not make the display settings unreadable.
+    int album, sort;
+    AlbumPosition p;
+    while (in >> album >> sort >> p.index >> p.pathKey >> p.offset) {
+        if (album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
+            next.positions[{album,sort}] = p;
     }
     *this = next;
     return true;
@@ -48,9 +44,9 @@ bool Preferences::save(const fs::path& folder) const {
     fs::create_directories(folder, ec);
     if (ec) return false;
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    auto temp = folder/("neo.ini.tmp-"+std::to_string(stamp));
+    auto temp = folder/("settings.ini.tmp-"+std::to_string(stamp));
     std::ofstream out(temp);
-    out << tile << ' ' << grouped << ' ' << timeline << ' ' << collapsed << '\n'
+    out << tile << ' ' << grouped << ' ' << timeline << ' ' << collapsed << ' ' << railWidth << '\n'
         << dark << ' ' << showNames << ' ' << (order.key==SortKey::Name) << ' ' << order.ascending << '\n';
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
     for (const auto& [key,p] : positions) {
@@ -59,7 +55,7 @@ bool Preferences::save(const fs::path& folder) const {
     }
     out.close();
     if (out) {
-        fs::rename(temp, folder/"neo.ini", ec);
+        fs::rename(temp, folder/"settings.ini", ec);
         if (!ec) return true;
     }
     fs::remove(temp,ec);
@@ -109,8 +105,8 @@ Profile chooseProfile(const fs::path& executableDir) {
     if (ec) return {};
     Profile result{folder.u8string(),{}};
     // Only import a legacy file explicitly placed inside this portable profile.
-    if (!fs::exists(folder/"library-neo.sqlite",ec) && !ec &&
-        !fs::exists(folder/"neo.ini",ec) && !ec)
+    if (!fs::exists(folder/"library.sqlite",ec) && !ec &&
+        !fs::exists(folder/"settings.ini",ec) && !ec)
         result.legacy=readCache(folder/"zhitou.cache");
     return result;
 }

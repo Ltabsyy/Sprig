@@ -7,11 +7,10 @@ namespace sprig {
 void Sprig::albumMenu(Ui& u){
     const auto& f=managedFolder;
     const bool tree=f.mode==Subfolders::Tree;
-    const bool branch=f.descendants>0;
-    const bool conflict=!tree && f.hasAlbumBelow(library.folders());
+    const bool branch=!f.parent && f.descendants>0;
     const int hidden=int(std::count_if(library.exclusions().begin(),library.exclusions().end(),
         [&](const Folder& item){return item.source==f.id;}));
-    const float w=242,h=270+(branch?82:0)+(hidden?36:0);
+    const float w=242,h=270+(branch?46:0)+(hidden?36:0)+(f.parent?36:0);
     const float x=std::min(rail-8,width-w-12),y=std::clamp(albumMenuY-7,12.f,std::max(12.f,height-h-12));
     u.rect("menu.dismiss").size(width,height).color(clear).focusable(false)
         .onClick([this]{dismissDialog();}).onScroll([](auto&){}).build();
@@ -42,17 +41,28 @@ void Sprig::albumMenu(Ui& u){
         modal=Modal::None;
         if(!openFolder(managedFolder.path)) notice("无法打开文件夹，请检查路径或连接。");
     },f.offline?Disabled:Normal);
+    if(f.parent){
+        const int existing=library.topLevel(f.path);
+        action("album.promote",existing?"open":"plus",existing?"转到顶层相册":"添加为顶层相册",[this,existing]{
+            modal=Modal::None;
+            check([this,existing,path=managedFolder.path]{
+                if(existing) {
+                    browse(existing,false);
+                    revealRoot=true;
+                } else library.add(path,Subfolders::Tree);
+            });
+        },!existing && f.offline?Disabled:Normal);
+    }
     separator("menu.scope.line");
-    label(u,"menu.scope",tree?"显示范围":conflict?"下级已有独立相册":"收录范围",x+19,top,w-38,24,12,theme.gray,500);
+    label(u,"menu.scope",tree?"显示范围":"收录范围",x+19,top,w-38,24,12,theme.gray,500);
     top+=24;
     auto scope=[&](bool aggregate,const string& id,const string& text){
-        const bool selected=f.aggregate()==aggregate, disabled=aggregate && conflict;
-        const auto color=selected?theme.green:disabled?theme.gray:theme.ink;
+        const bool selected=f.aggregate()==aggregate;
+        const auto color=selected?theme.green:theme.ink;
         const auto fill=buttonFill(selected?Selected:Normal);
         auto item=u.rect(id);
         item.position(x+8,top).size(w-16,35).radius(8).accessibleName(text+(selected?"，已选择":""));
-        if(disabled) item.disabled().color(clear);
-        else item.states(fill.resting,fill.hover,fill.pressed).onClick([this,aggregate]{
+        item.states(fill.resting,fill.hover,fill.pressed).onClick([this,aggregate]{
             library.setScope(managedFolder.id,aggregate);
             modal=Modal::None;
         });
@@ -67,12 +77,9 @@ void Sprig::albumMenu(Ui& u){
     scope(true,"album.aggregate","包含所有下层照片");
     if(branch){
         separator("menu.fold.line");
-        action("album.expand","expand","全部展开",[this]{
-            library.collapse(managedFolder.id,false,true);
-            modal=Modal::None;
-        });
-        action("album.fold","fold","全部折叠",[this]{
-            library.collapse(managedFolder.id,true,true);
+        action(f.collapsed?"album.expand":"album.fold",f.collapsed?"expand":"fold",
+               f.collapsed?"展开子相册":"折叠子相册",[this]{
+            library.collapse(managedFolder.id,!managedFolder.collapsed);
             modal=Modal::None;
         });
     }
@@ -82,16 +89,16 @@ void Sprig::albumMenu(Ui& u){
     });
     separator("menu.remove.line");
     if(f.parent){
-        action("album.exclude","exclude","排除此文件夹",[this]{
+        action("album.exclude","exclude",f.descendants?"排除此文件夹及其下层":"排除此文件夹",[this]{
             const auto& f=managedFolder;
             library.exclude(f.id,true);
             if(library.inBranch(root,f.id)){
-                root=f.parent;
+                root=f.source;
                 query.clear();
                 applyFilter();
             }
             modal=Modal::None;
-            notice("已排除此分支，可在根相册的菜单中恢复。");
+            notice("已从当前相册排除，可在顶层相册的菜单中恢复。");
         },QuietDanger);
     }else{
         action("folder.remove","exclude","从图库移除",[this]{modal=Modal::Remove;},QuietDanger);

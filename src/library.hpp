@@ -30,10 +30,11 @@ enum class Subfolders { Include, Ignore, Tree };
 
 struct Folder {
     int id = 0;
-    std::string path, name; // name is the album's display name
+    std::string path, name, defaultName;
     Subfolders mode = Subfolders::Include;
     int parent = 0, source = 0; // source owns the only scanner for this tree
-    int depth = 0, direct = 0, total = 0, descendants = 0;
+    int direct = 0, total = 0, descendants = 0;
+    int hidden = 0; // out-of-scope links kept when a merged album becomes local
     int indexed = 0, nodes = 1; // counts include excluded branches for removal
     int scope = -1; // automatic until the user chooses local (0) or subtree (1)
     bool offline = false, collapsed = false, excluded = false;
@@ -41,7 +42,6 @@ struct Folder {
         return mode == Subfolders::Tree ? (scope < 0 ? !direct : scope != 0) : mode == Subfolders::Include;
     }
     std::string folderName() const;
-    bool hasAlbumBelow(const std::vector<Folder>& folders) const;
 };
 
 // All public methods run on the UI thread. wake() only signals the event loop
@@ -58,9 +58,9 @@ public:
     void add(std::string path, Subfolders mode = Subfolders::Include);
     void addBatch(std::vector<std::string> paths, Subfolders mode);
     void setScope(int id, bool includeChildren);
-    void collapse(int id, bool collapsed, bool subtree = false);
+    void collapse(int id, bool collapsed);
     void exclude(int id, bool excluded);
-    void setAlbumName(int id, std::string name); // empty restores the folder name
+    void setAlbumName(int id, std::string name); // empty restores the relative default
     void remove(int id); // index only
     void refresh(int id = 0);
     void pause(bool hold);
@@ -74,6 +74,7 @@ public:
     const std::vector<Folder>& exclusions() const { return tree_->exclusions; }
     const std::vector<std::size_t>& sidebar() const { return tree_->sidebar; }
     const Folder* folder(int id) const;
+    int topLevel(const std::string& path) const;
     bool inBranch(int id, int ancestor) const;
     bool ready = false, busy = false, paused = false, discovering = false;
     int scanned = 0;

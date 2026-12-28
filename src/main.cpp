@@ -177,17 +177,8 @@ void Sprig::finishImport(bool accept){
     if(modal!=Modal::AddAlbum || library.choices.empty()) return;
     auto& batch=library.choices.front();
     if(accept && applyRemaining){
-        vector<string> selected;
-        selected.swap(batch);
-        if(importMode!=Subfolders::Ignore){
-            // Keep conflicting folders in the dialog for a different choice.
-            auto conflict=std::stable_partition(selected.begin(),selected.end(),[this](const string& path){
-                return !Folder{0,path}.hasAlbumBelow(library.folders());
-            });
-            batch.assign(conflict,selected.end());
-            selected.erase(conflict,selected.end());
-        }
-        library.addBatch(std::move(selected),importMode);
+        library.addBatch(std::move(batch),importMode);
+        batch.clear();
     }else{
         if(accept) library.add(std::move(batch.front()),importMode);
         batch.erase(batch.begin());
@@ -299,7 +290,7 @@ void Sprig::key(const eui::KeyEvent& e){
         if(k==K::Escape) dismissDialog();
         else if(modal==Modal::AddAlbum && e.action==core::KeyAction::Press){
             if(k==K::Enter) finishImport(true);
-            if((k==K::Up || k==K::Down) && !importConflict){
+            if(k==K::Up || k==K::Down){
                 const int step=k==K::Up?2:1;
                 importMode=Subfolders((int(importMode)+step)%3);
             }

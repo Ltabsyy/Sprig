@@ -6,9 +6,14 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <utility>
 
 namespace sprig {
 namespace fs = std::filesystem;
+
+void Preferences::setTile(int size) {
+    tile = std::clamp(size, tileMin, tileMax);
+}
 
 AlbumPosition& Preferences::position(int root, bool favorites) {
     const int sort = (order.key==SortKey::Name ? 2 : 0) + int(order.ascending);
@@ -22,10 +27,11 @@ void Preferences::forgetAlbum(int root) {
 bool Preferences::load(const fs::path& folder) {
     std::ifstream in(folder/"settings.ini");
     Preferences next;
+    int size;
     bool name;
-    if (!(in >> next.tile >> next.grouped >> next.timeline >> next.collapsed >> next.railWidth
+    if (!(in >> size >> next.grouped >> next.timeline >> next.collapsed >> next.railWidth
              >> next.dark >> next.showNames >> name >> next.order.ascending)) return false;
-    next.tile = std::clamp(next.tile, 32, 384);
+    next.setTile(size);
     next.railWidth = std::clamp(next.railWidth, railMin, railMax);
     next.order.key = name ? SortKey::Name : SortKey::Modified;
     // A damaged trailing position must not make the display settings unreadable.
@@ -35,7 +41,7 @@ bool Preferences::load(const fs::path& folder) {
         if (album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
             next.positions[{album,sort}] = p;
     }
-    *this = next;
+    *this = std::move(next);
     return true;
 }
 

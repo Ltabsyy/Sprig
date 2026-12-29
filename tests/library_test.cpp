@@ -91,6 +91,10 @@ void subfolders(const fs::path& base) {
         assert(nodes[3].parent==middle && nodes[3].source==root);
         filter(lib, root, false, "");
         assert(lib.photos().size()==1 && lib.photos()[0].name=="cover.jpg");
+        const auto local = lib.snapshot();
+        lib.setScope(root, false);
+        waitFor(lib, "pin automatic local scope", [&]{ return lib.folder(root)->scope==0; });
+        assert(lib.snapshot()==local);
         filter(lib, middle, false, "");
         assert(lib.photos().size()==1 && lib.photos()[0].root==leaf);
         lib.favorite(fs::canonical(star).u8string());
@@ -102,9 +106,11 @@ void subfolders(const fs::path& base) {
         lib.setScope(root, true);
         waitFor(lib, "summary without scanning", [&]{ return lib.paused && lib.photos().size()==3; });
         assert(!lib.busy && !lib.folder(middle)->aggregate());
+        const auto summary = lib.snapshot();
+        lib.setScope(root, true);
         lib.collapse(root, true);
         waitFor(lib, "fold", [&]{ return lib.sidebar().size()==1; });
-        assert(lib.photos().size()==3);
+        assert(lib.photos().size()==3 && lib.snapshot()==summary);
         lib.pause(false);
         lib.add(parent.u8string(), Subfolders::Tree);
         waitFor(lib, "duplicate source", [&]{ return lib.added==root && !lib.message.empty(); });
@@ -125,6 +131,10 @@ void subfolders(const fs::path& base) {
         lib.exclude(middle, true);
         waitFor(lib, "exclude", [&]{ return lib.exclusions().size()==1 && lib.photos().empty(); });
         assert(lib.folders().size()==2 && lib.folder(root)->total==2);
+        const auto hidden = fs::canonical(star).u8string();
+        lib.favorite(hidden);
+        waitFor(lib, "reject toggle in hidden branch", [&]{ return !lib.favoriteCorrections.empty(); });
+        assert(lib.favoriteCorrections.front().path==hidden && lib.favoriteCorrections.front().favorite);
         filter(lib, 0, true, "");
         assert(lib.photos().empty());
         filter(lib, 0, false, "");
@@ -161,6 +171,8 @@ void subfolders(const fs::path& base) {
         lib.remove(root);
         waitFor(lib, "remove whole tree", [&]{ return lib.folders().empty(); });
         assert(lib.photos().empty() && lib.exclusions().empty() && fs::exists(star));
+        assert(lib.favoriteCorrections.size()==1 && !lib.favoriteCorrections.front().favorite &&
+               lib.favoriteCorrections.front().path==fs::canonical(star).u8string());
     }
     {
         Library lib(profile);
@@ -272,7 +284,7 @@ void sharedAlbums(const fs::path& base) {
         lib.favorite(star);
         lib.remove(root);
         waitFor(lib,"preserve independent root",[&]{return !lib.busy && lib.folders().size()==3;});
-        assert(lib.folder(independent)->name=="周末" && lib.exclusions().empty());
+        assert(lib.folder(independent)->name=="周末" && lib.exclusions().empty() && lib.favoriteCorrections.empty());
         filter(lib,0,true,"");
         assert(lib.photos().size()==1 && lib.photos()[0].path==star);
         // Import a parent after its child, then remove the old source before
@@ -467,6 +479,15 @@ int main() {
         assert(lib.photos().size() == count);
         write(nested / "watch.bmp");
         waitFor(lib, "watcher", [&]{ return !lib.busy && lib.photos().size() == count+1; });
+        const auto watched = fs::canonical(nested / "watch.bmp").u8string();
+        lib.favorite(watched);
+        filter(lib, id, true, "watch.bmp");
+        assert(lib.photos().size() == 1);
+        fs::remove(nested / "watch.bmp");
+        lib.refresh(id);
+        waitFor(lib, "favorite removed by rescan", [&]{ return !lib.favoriteCorrections.empty(); });
+        assert(lib.photos().empty() && lib.favoriteCorrections.size() == 1);
+        assert(lib.favoriteCorrections.front().path == watched && !lib.favoriteCorrections.front().favorite);
         lib.pause(true);
         lib.refresh(id);
         waitFor(lib, "paused refresh", [&]{ return lib.paused && lib.busy; });

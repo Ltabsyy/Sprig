@@ -42,7 +42,7 @@ inline Palette theme=lightPalette;
 using Align = eui::HorizontalAlign;
 void box(Ui&,const string&,float x,float y,float w,float h,Color c,float r=0);
 float measure(const string& text,float size,int weight=400);
-vector<string> wrapText(const string& text,float width);
+vector<string> wrapText(const string& text,float width,std::size_t limit=0);
 void label(Ui&,const string&,const string&,float x,float y,float w,float h,float size=14,Color c=theme.ink,int weight=400,Align align=Align::Left);
 void artwork(Ui&,const string&,const string& svg,float x,float y,float size,Color tint=white);
 void icon(Ui&,const string&,const string&,float x,float y,float size,Color color=theme.ink);
@@ -55,6 +55,7 @@ void slider(Ui&,const string& id,float x,float y,float w,float value,std::functi
 double now();
 float wheel(const core::ScrollEvent&,float step);
 struct Tab {
+    static constexpr float zoomStep=1.18f;
     string path;
     std::shared_ptr<const vector<Photo>> list;
     int index=-1, turns=0;
@@ -62,7 +63,8 @@ struct Tab {
     bool info=false;
     double previewUntil=0;
     double galleryOffset=0; // Fractional thumbnail steps from the selected photo.
-    void reset(){ zoom=1; dx=dy=0; previewUntil=0; }
+    void reset(float scale=1){ zoom=scale; dx=dy=0; previewUntil=0; }
+    void preview(){ previewUntil=now()+.12; }
 };
 struct Options {
     string profile, snapshot;
@@ -103,7 +105,7 @@ private:
 };
 
 struct Sprig {
-    explicit Sprig(const Options&);
+    explicit Sprig(Options);
     ~Sprig();
     void compose(Ui&,const eui::Screen&);
     void sidebar(Ui&,bool revealAlbum);
@@ -120,6 +122,7 @@ struct Sprig {
     void dialog(Ui&);
     void album(Ui&);
     void albumBar(Ui&,float margin,float right,int first);
+    void openCalendar();
     void calendar(Ui&);
     void viewer(Ui&);
     void fullscreen(bool enable);
@@ -135,23 +138,25 @@ struct Sprig {
     void saveSettings();
     void loadSettings();
     void toggleSide();
-    void changeTile(int size);
     void applyFilter();
     void changeOrder(Order value);
     void browse(int root,bool favorites);
     void backToAlbum();
     AlbumPosition& albumPosition();
     void scrollTo(float y);
-    void reveal(int index);
     void pick(bool folder);
-    void receive(vector<string> paths);
+    void importFolders(vector<string> folders);
+    void receive(const vector<string>& paths);
     void drop(const eui::FileDropEvent& event){
         if(modal==Modal::None) check([this,paths=event.paths]{receive(paths);});
     }
+    // EUI consumes drops on interactive nodes before the global handler.
+    auto dropHandler(){return [this](const auto& e,const auto&){drop(e);};}
     void open(Tab tab);
     void activate(int n);
     void closeTab(int n);
     void selectPhoto(int index);
+    void toggleFavorite(const Photo&);
     void favorite();
     bool isFavorite() const;
     void check(Action next);
@@ -161,6 +166,7 @@ struct Sprig {
     void finish();
     void rotate(int n);
     void zoom(float factor,float x=0,float y=0);
+    void actualPixels(){tab().reset(1/(fit*dpi));}
     void undo(bool redo);
     void applyCrop();
     void setTool(Tool);
@@ -193,10 +199,10 @@ struct Sprig {
     double hoverSince=0;
     Action after;
     Layout grid;
-    int columns=1, lastTile=0, jump=-1;
+    int columns=1, jump=-1;
     std::uint64_t lastRevision=~std::uint64_t{0},filterRevision=0;
     AlbumPosition searchPosition;
-    float scroll=0,prevH=0,viewH=0;
+    float scroll=0,viewH=0;
     string datePrefix, hovered, flash;
     float dateScroll=0;
     double highlightEnd=0;

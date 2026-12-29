@@ -312,6 +312,13 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("all")) return fail("return");
     }else if(stage==7){
         if(a.library.photos().empty() || a.library.photos()[0].favorite==favorite) return 0;
+        if(a.modal==Modal::None){
+            if(!a.grid.days.empty() || !a.grid.ticks.empty() || !click("jump") || a.modal!=Modal::Date)
+                return fail("continuous grid should defer date indexing until a jump");
+            return 0;
+        }
+        if(a.modal!=Modal::Date || a.grid.days.empty() || !a.grid.ticks.empty() || !click("period0"))
+            return fail("date jump without grouping or timeline");
         if(!click("settings")) return fail("settings");
     }else if(stage==8){
         if(a.grid.grouped || ui.find("date.0") || ui.find("axis") || ui.find("thumb.0.name"))
@@ -319,18 +326,18 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("group") || !click("timeline") || !click("names")) return fail("preferences");
         press(Key::Escape);
         if(!clickHeart()) return fail("thumbnail favorite action");
-        a.changeTile(32);
+        a.prefs.setTile(32);
     }else if(stage==9){
         if(a.library.photos().empty() || a.library.photos()[0].favorite!=favorite) return 0;
         if(!ui.find("thumb.0") || !ui.find("thumb.0.name")) return fail("no compact thumbnail/caption");
-        if(a.lastTile!=32 || a.grid.gap>2.5f) return fail("wrong tile size or gap");
+        if(a.grid.tileSize<29 || a.grid.tileSize>34 || a.grid.gap>2.5f) return fail("wrong tile size or gap");
         eui::PointerEvent e;
         e.action=eui::PointerAction::Release;
         e.x=e.y=16*a.dpi;
         auto edge=32*a.dpi;
         ui.find("thumb.0")->onRelease(e,{0,0,edge,edge});
         if(a.active<0) return fail("center of a 32 px tile must open, not favorite");
-        a.changeTile(198);
+        a.prefs.setTile(Preferences::tileDefault);
         press(Key::Escape);
     }else if(stage==10){
         if(!a.grid.grouped || !ui.find("axis") || !ui.find("date.0")) return fail("date view");
@@ -399,6 +406,18 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         order->push_back({large.u8string()});
         order->push_back(a.library.photos().front());
         a.open({large.u8string(),order,0});
+        auto stars=std::make_shared<vector<Photo>>(*order);
+        stars->back().favorite=!stars->back().favorite;
+        a.open({large.u8string(),stars,0});
+        if(a.tab().list!=order) return fail("favorite-only change duplicated the gallery");
+        for(bool changedSize:{false,true}){
+            auto replaced=std::make_shared<vector<Photo>>(*order);
+            if(changedSize) ++replaced->back().bytes;
+            else ++replaced->back().modified;
+            a.open({large.u8string(),replaced,0});
+            if(a.tab().list!=replaced) return fail("same path reused an outdated gallery thumbnail");
+            a.open({large.u8string(),order,0});
+        }
     }else if(stage==17){
         if(!a.images.current.loaded) return 0;
         auto photo=ui.find("photo");
@@ -495,6 +514,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(now()-stageStarted<.65) return 0;
         captureStage("compact-hint");
         ui.find("refresh")->onHoverChanged(false);
+        // Both releases see the same pre-poll snapshot. They must cancel out.
+        if(!clickHeart() || !clickHeart()) return fail("rapid thumbnail favorites");
         auto entry=ui.find("thumb.0");
         eui::PointerEvent e;
         e.action=eui::PointerAction::Release;e.x=e.y=50;
@@ -795,7 +816,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto source=fs::u8path(a.library.photos().front().path);
         for(int i=0;i<48;++i) fs::copy_file(source,scrollFolder/("sample-"+to_string(i)+".jpg"));
         a.prefs.timeline=false;
-        a.changeTile(160);
+        a.prefs.setTile(160);
         a.library.add(scrollFolder.u8string());
     }else if(stage==64){
         if(!a.root || a.library.photos().size()!=48) return 0;
@@ -918,7 +939,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.root || a.prefs.position(scrollRoot,false).index!=-1) return fail("removed album position retained");
         glfwSetWindowSize(glfwGetCurrentContext(),initialW,initialH);
         a.prefs.timeline=true;
-        a.changeTile(198);
+        a.prefs.setTile(Preferences::tileDefault);
         for(int i=0;i<48;++i) fs::remove(scrollFolder/("sample-"+to_string(i)+".jpg"));
         beforeImport=a.library.folders().size();
         trip=scrollFolder/fs::u8path("旅行");
@@ -932,7 +953,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         const auto bridge=trip/fs::u8path("夜景/断桥");
         fs::create_directories(bridge);
         fs::copy_file(trip/"a.jpg",bridge/"b.jpg");
-        a.receive({trip.u8string()});
+        auto tile=ui.find("thumb.0");
+        if(!tile || !tile->onFileDrop) return fail("missing thumbnail drop target");
+        tile->onFileDrop({{trip.u8string()}},{});
     }else if(stage==85){
         if(a.modal!=Modal::AddAlbum || now()-stageStarted<.15) return 0;
         if(a.rail!=a.prefs.railWidth || ui.find("rail.split")) return fail("restore wide sidebar or modal capture");
@@ -991,11 +1014,15 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
            (title && (title->text.find("…")==string::npos || title->text.find("夜景")==string::npos)))
             return fail("long name lost its leaf");
         captureStage("tree");
+        if(!clickHeart()) return fail("favorite before removing the album");
         if(!click((row+".arrow").c_str())) return fail("fold parent");
     }else if(stage==90){
         if(!a.library.folder(tripId)->collapsed) return 0;
         if(a.root!=tripId || ui.find("dir"+to_string(nightId)) || a.library.photos().size()!=1)
             return fail("fold changed the selected album or contents");
+        if(!a.library.photos().front().favorite) return fail("missing favorite before removal");
+        a.open({a.library.photos().front().path,a.library.snapshot(),0});
+        a.backToAlbum();
         if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("parent menu");
     }else if(stage==91){
         if(now()-stageStarted<.15) return 0;
@@ -1092,10 +1119,15 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.library.folder(nightId) || !a.library.folder(outingId) || !a.library.folder(promotedId) ||
            a.library.folder(promotedId)->total!=2 || !fs::exists(trip/"a.jpg"))
             return fail("unexpected effects of tree removal");
+        if(a.isFavorite()) return fail("deleted favorite retained in an open tab");
+        a.activate(a.active);
+        press(Key::F);
+        a.backToAlbum();
         a.library.remove(promotedId);
         a.library.remove(outingId);
     }else if(stage==103){
         if(a.library.folders().size()!=beforeImport) return 0;
+        if(a.isFavorite()) return fail("failed toggle in a removed album restored the star");
         a.receive({trip.u8string()});
     }else if(stage==104){
         if(a.modal!=Modal::AddAlbum) return 0;
@@ -1107,6 +1139,10 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto& folder=a.library.folders().back();
         if(folder.mode!=Subfolders::Ignore || folder.id!=a.root || a.library.photos().front().root!=folder.id)
             return fail("only current folder");
+        const auto& photo=a.library.photos().front();
+        a.open({photo.path,a.library.snapshot(),0});
+        if(photo.favorite || a.isFavorite()) return fail("stale favorite after removing and re-adding the album");
+        a.closeTab(a.active);
         a.browse(0,false);
         a.library.remove(folder.id);
     }else if(stage==106){

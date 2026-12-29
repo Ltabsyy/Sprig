@@ -48,7 +48,7 @@ struct Folder {
 // from the worker. poll() applies the newest snapshot and returns true on change.
 class Library {
 public:
-    explicit Library(std::string profile, std::function<void()> wake = {});
+    explicit Library(const std::string& profile, std::function<void()> wake = {});
     ~Library();
     bool poll();
     // Inspect a batch on the index thread. Leaf folders are added directly.
@@ -80,6 +80,9 @@ public:
     std::string message; // notification for this poll only
     int added = 0;       // added or already indexed root ID for this poll only
     std::vector<int> forgotten; // drop scroll positions only for deleted nodes
+    // Old tabs can outlive the last membership or a rejected toggle.
+    struct FavoriteState { std::string path; bool favorite; };
+    std::vector<FavoriteState> favoriteCorrections;
     std::uint64_t revision = 0; // changes only when photos() changes
 
 private:

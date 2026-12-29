@@ -31,14 +31,17 @@ class Decoder {
 public:
     Decoder();
     ~Decoder();
+    // Pass an existing EXIF orientation (1..8) to avoid reopening the file.
+    // Zero lets the decoder look it up, including for one-shot decodes.
     Bitmap decode(const std::string& path, int maxEdge = 0,
-                  DecodeInfo* info = nullptr, bool forDisplay = false);
+                  DecodeInfo* info = nullptr, bool forDisplay = false, int orientation = 0);
     Bitmap thumbnail(const std::string& path, int edge, bool* preview = nullptr);
 private:
     struct Backend;
     std::unique_ptr<Backend> backend;
+    enum class Mode { Normal, Display, Thumbnail };
     Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info,
-                      bool display, bool square, bool* preview = nullptr);
+                      Mode mode, int orientation = 0, bool* preview = nullptr);
 };
 
 // UTF-8 paths. maxEdge = 0 requests full resolution. Failure returns an empty bitmap.

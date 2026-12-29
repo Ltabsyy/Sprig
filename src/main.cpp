@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
+#include "formats.hpp"
 #include "platform.hpp"
 #include <GLFW/glfw3.h>
 
@@ -15,7 +16,7 @@ const DslAppConfig& dslAppConfig(){
         .logicalWindowSize(1160,760).centerWindow().clearColor(sprig::white)
         .windowDarkMode([]{return album && album->prefs.dark;})
         .iconPath("").fps(60)
-        .onStart([]{album=std::make_unique<sprig::Sprig>(opts);})
+        .onStart([]{album=std::make_unique<sprig::Sprig>(std::move(opts));})
         .onKeyEvent([](const eui::KeyEvent& e){if(album) album->key(e);})
         .onFileDrop([](const eui::FileDropEvent& e){if(album) album->drop(e);})
         .onShutdown([]{album.reset();});
@@ -35,13 +36,14 @@ void compose(eui::Ui& ui,const eui::Screen& screen){
     if(progress){result=progress<0?-progress:0; sprig::quit();}
     else ui.rect("test.clock").size(1,1).color(sprig::clear).onFrame([](float){}).build();
 #endif
-    if(!opts.snapshot.empty()){
+    auto& capture=album->options.snapshot;
+    if(!capture.empty()){
         static double begun=sprig::now(), quiet=0;
         if(!album->library.ready || album->library.busy || album->images.busy()) quiet=0;
         else if(!quiet) quiet=sprig::now();
         if((quiet && sprig::now()-quiet>.35) || sprig::now()-begun>20) {
-            if(!sprig::snapshot(opts.snapshot)) result=3;
-            opts.snapshot.clear();
+            if(!sprig::snapshot(capture)) result=3;
+            capture.clear();
             sprig::quit();
         } else ui.rect("capture").size(1,1).color(sprig::clear).onFrame([](float){}).build();
     }
@@ -80,14 +82,13 @@ double now(){
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
-Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate),images(o.profile){
+Sprig::Sprig(Options o):options(std::move(o)),library(options.profile,app::requestUpdate),images(options.profile){
     loadSettings();
     if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
-    // Snapshot automation cannot interact with the folder choice dialog.
-    if(o.snapshot.empty()) library.inspect(o.folders);
-    else library.addBatch(o.folders,Subfolders::Include);
-    receive(o.files);
-    if(active>=0) tab().info=o.properties;
+    importFolders(std::move(options.folders));
+    receive(options.files);
+    options.files.clear();
+    if(active>=0) tab().info=options.properties;
 }
 void Sprig::loadSettings(){
     prefs.load(fs::u8path(options.profile));
@@ -97,7 +98,6 @@ void Sprig::saveSettings(){
         notice("设置保存失败，请检查数据目录的写入权限。");
 }
 void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
-void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
 void Sprig::applyFilter(){
     jump=-1; hovered.clear(); flash.clear(); searchPosition={};
     // Library::poll only accepts results for the newest filter. Until then
@@ -125,30 +125,33 @@ void Sprig::backToAlbum(){
     viewing=false;
     images.show({});
 }
-void Sprig::reveal(int i){jump=i;}
 void Sprig::pick(bool folder){
     eui::platform::FileDialogOptions d;
     d.parent=glfwGetCurrentContext();
     d.prompt=folder?"添加照片文件夹":"选择图片";
     if(!folder){
         d.allowMultiple=true; d.filterName="图片";
-        d.allowedExtensions={"jpg","jpeg","jpe","jfif","png","bmp","gif","webp","svg","tif","tiff","heic","heif","avif"};
+        d.allowedExtensions.assign(imageExtensions.begin(),imageExtensions.end());
     }
     auto r=folder?eui::platform::selectDirectoryDialog(d):eui::platform::openFileDialog(d);
-    if(r.selected()) receive(std::move(r.paths));
+    if(r.selected()) receive(r.paths);
     else if(r.status==eui::platform::FileDialogStatus::Failed) notice("系统选择器不可用，可以直接拖入文件或文件夹。");
 }
-void Sprig::receive(vector<string> paths){
+void Sprig::importFolders(vector<string> folders){
+    // Snapshot automation cannot interact with the folder choice dialog.
+    if(options.snapshot.empty()) library.inspect(std::move(folders));
+    else library.addBatch(std::move(folders),Subfolders::Include);
+}
+void Sprig::receive(const vector<string>& paths){
     vector<string> folders;
-    for(auto& path:paths){
+    for(const auto& path:paths){
         std::error_code ec;
         auto file=fs::absolute(fs::u8path(path),ec).lexically_normal();
         if(!ec && fs::is_directory(file,ec)) {folders.push_back(file.u8string()); continue;}
         if(!ec && fs::is_regular_file(file,ec)) open({file.u8string()});
         else notice("无法访问所选路径");
     }
-    if(options.snapshot.empty()) library.inspect(std::move(folders));
-    else library.addBatch(std::move(folders),Subfolders::Include);
+    importFolders(std::move(folders));
 }
 void Sprig::finishImport(bool accept){
     if(modal!=Modal::AddAlbum || library.choices.empty()) return;
@@ -171,11 +174,12 @@ void Sprig::dismissDialog(){
 void Sprig::open(Tab item){
     // Reuse an existing navigation order after a favorite-only database update.
     // A folder or filter change keeps the previous tab's original sequence.
-    if(item.list) for(auto& t:tabs){
-        if(!t.list || t.list==item.list) continue;
-        if(t.list->size()==item.list->size() &&
-           std::equal(t.list->begin(),t.list->end(),item.list->begin(),
-                      [](const Photo& a,const Photo& b){return a.path==b.path;})){
+    if(item.list) for(const auto& t:tabs){
+        if(t.list==item.list) break;
+        if(t.list && std::equal(t.list->begin(),t.list->end(),item.list->begin(),item.list->end(),
+                      [](const Photo& a,const Photo& b){
+                          return a.root==b.root && a.modified==b.modified && a.bytes==b.bytes && a.path==b.path;
+                      })){
             item.list=t.list;
             break;
         }
@@ -239,10 +243,14 @@ bool Sprig::isFavorite()const{
     if(t.list && t.index>=0) return (*t.list)[t.index].favorite;
     return false;
 }
+void Sprig::toggleFavorite(const Photo& photo){
+    // Two clicks can arrive before the index worker publishes a new snapshot.
+    auto& value=starEdits.try_emplace(photo.path,photo.favorite).first->second;
+    value=!value;
+    library.favorite(photo.path);
+}
 void Sprig::favorite(){
-    if(active<0 || !tab().list) return;
-    starEdits[tab().path]=!isFavorite();
-    library.favorite(tab().path);
+    if(active>=0 && tab().list && tab().index>=0) toggleFavorite((*tab().list)[tab().index]);
 }
 void Sprig::check(Action next){
     if(dirty()){ after=std::move(next); modal=Modal::Unsaved; app::requestUpdate(); return; }
@@ -301,9 +309,9 @@ void Sprig::key(const eui::KeyEvent& e){
         else if(k==K::E && !editing) edit();
         else if(k==K::R) rotate(shift?-1:1);
         else if(k==K::Digit0 || k==K::Numpad0) tab().reset();
-        else if(k==K::Digit1 || k==K::Numpad1){ tab().reset(); tab().zoom=1/(fit*dpi); }
-        else if(k==K::Equal || k==K::NumpadAdd) zoom(1.18f);
-        else if(k==K::Minus || k==K::NumpadSubtract) zoom(1/1.18f);
+        else if(k==K::Digit1 || k==K::Numpad1) actualPixels();
+        else if(k==K::Equal || k==K::NumpadAdd) zoom(Tab::zoomStep);
+        else if(k==K::Minus || k==K::NumpadSubtract) zoom(1/Tab::zoomStep);
         else if(editing && k==K::Enter) applyCrop();
     } else if(!viewing){
         if(k==K::PageDown || k==K::PageUp) scrollTo(scroll+(k==K::PageDown?1:-1)*viewH*.92f);

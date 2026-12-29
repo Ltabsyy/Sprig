@@ -14,8 +14,8 @@ public:
     bool dirty() const { return trimmed_ || canUndo(); }
     bool canUndo() const { return !past_.empty(); }
     bool canRedo() const { return !future_.empty(); }
-    bool undo();
-    bool redo();
+    bool undo() { return restore(past_, future_); }
+    bool redo() { return restore(future_, past_); }
     bool rotate(int clockwiseQuarterTurns);
     bool crop(int x, int y, int width, int height);
 
@@ -26,6 +26,7 @@ public:
     void endStroke() { drawing_ = false; }
 
 private:
+    bool restore(std::deque<Bitmap>& from, std::deque<Bitmap>& to);
     bool commit(Bitmap next);
     void paint(float x, float y);
     Bitmap current_;

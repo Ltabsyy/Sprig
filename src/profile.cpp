@@ -61,7 +61,11 @@ bool Preferences::save(const fs::path& folder) const {
     }
     out.close();
     if (out) {
-        fs::rename(temp, folder/"settings.ini", ec);
+        const auto dest = folder/"settings.ini";
+        fs::rename(temp, dest, ec);
+        // Windows may briefly deny replacement between consecutive saves.
+        if (ec == std::errc::permission_denied || ec == std::errc::device_or_resource_busy)
+            fs::rename(temp, dest, ec);
         if (!ec) return true;
     }
     fs::remove(temp,ec);

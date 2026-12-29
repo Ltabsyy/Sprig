@@ -16,13 +16,13 @@ void Sprig::edit(){
     if(active<0 || editing) return;
     fullscreen(false);
     auto& p=images.current;
-    if(!p.bitmap || !p.texture){notice("请先等待图片载入");return;}
-    if(p.info.vectorImage || imageExtension(fs::u8path(p.path))=="gif" ||
-       p.bitmap.width!=p.info.width || p.bitmap.height!=p.info.height){
+    if(!p.texture){notice("请先等待图片载入");return;}
+    if(p.info.vectorImage || imageExtension(fs::u8path(p.path))=="gif" || p.reduced()){
         notice("动图、矢量图和缩小的预览仅供查看");return;
     }
-    try {editor.reset(p.bitmap);}catch(...){notice("内存不足，无法编辑");return;}
-    tab().turns=0;tab().reset();selection={};editing=true;changed=true;
+    try {editor.reset(readTexture(p.texture));}catch(...){notice("内存不足，无法编辑");return;}
+    if(!editor.image()){notice("无法读取原图像素，请重新载入图片");return;}
+    tab().turns=0;tab().reset();selection={};editing=true;
     tool=Tool::Crop;
 }
 void Sprig::finish(){

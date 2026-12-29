@@ -107,12 +107,40 @@ Texture upload(const Bitmap& b,Texture reuse) {
     d.device=device; d.width=b.width; d.height=b.height; d.texture=owner->id;
     return eui::image::importGpuImage(d,owner);
 }
+Bitmap readTexture(const Texture& texture){
+    if(!texture) return {};
+    const auto& d=texture->descriptor();
+    const auto device=eui::image::gpuDevice();
+    if(device.api!=eui::GpuApi::OpenGL || device.identity!=d.device.identity) return {};
+    Bitmap b{d.width,d.height,std::vector<unsigned char>(std::size_t(d.width)*d.height*4)};
+    // EUI validates level zero and its dimensions on import. Read in upload
+    // order, independent of the viewport and the renderer's pixel pack state.
+    while(glGetError()!=GL_NO_ERROR) {}
+    GLint old=0,pbo=0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pbo);
+    struct Setting { GLenum name; GLint value, saved; };
+    Setting pack[]={{GL_PACK_ALIGNMENT,4},{GL_PACK_ROW_LENGTH,0},
+                    {GL_PACK_SKIP_ROWS,0},{GL_PACK_SKIP_PIXELS,0}};
+    for(auto& s:pack){
+        glGetIntegerv(s.name,&s.saved);
+        glPixelStorei(s.name,s.value);
+    }
+    if(pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    glBindTexture(GL_TEXTURE_2D,d.texture);
+    glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,b.rgba.data());
+    glBindTexture(GL_TEXTURE_2D,old);
+    if(pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER,pbo);
+    for(auto& s:pack) glPixelStorei(s.name,s.saved);
+    if(glGetError()!=GL_NO_ERROR) return {};
+    return b;
+}
 Images::Images(const std::string& profile):dir(fs::u8path(profile)/"thumbs-v2"){
     const unsigned count=std::clamp(std::thread::hardware_concurrency()/2,2u,4u);
     for(unsigned n=0;n<count;n++) workers.emplace_back(&Images::run,this,n==0);
 }
 Images::~Images(){
-    { std::lock_guard guard(mutex); stop=true; }
+    { std::lock_guard guard(mutex); stop=true; cancel=true; }
     signal.notify_all();
     for(auto& worker:workers) worker.join();
 }
@@ -121,48 +149,60 @@ void Images::show(std::string path,bool reload){
     sampler.clear();
     current={}; current.path=path;
     std::lock_guard guard(mutex);
-    ++serial;
+    cancel=true;
+    decoded.reset();
+    requested=std::move(path);
     pending.clear();
-    if(!path.empty()) {
-        pending.push_front({std::move(path),serial,0});
-        signal.notify_one();
-    }
+    if(!requested.empty()) signal.notify_one();
 }
 void Images::run(bool foreground){
     // MSVC runs thread_local destructors during DLL_THREAD_DETACH. Release
     // WIC and uninitialize COM here, before Windows starts detaching DLLs.
     Decoder decoder;
     for(;;){
-        Job j;
+        Job j{};
         {
             std::unique_lock guard(mutex);
             // Leave one worker available for a sudden jump or opening a photo
             // while the others are filtering large originals in the background.
-            signal.wait(guard,[&]{return stop||(!pending.empty() && ready.size()<12 &&
+            signal.wait(guard,[&]{return stop || (!loading && !requested.empty()) ||
+                (!pending.empty() && ready.size()<12 &&
                 (!foreground || pending.front().priority==Visible));});
             if(stop) return;
-            j=std::move(pending.front()); pending.pop_front();
-            if(!j.edge) ++loading;
-            else if(!activeTiles.insert(j.key).second) continue;
+            if(!loading && !requested.empty()){
+                j.path.swap(requested);
+                loading=true;
+                cancel=false;
+            } else {
+                j=std::move(pending.front()); pending.pop_front();
+                if(!activeTiles.insert(j.key).second) continue;
+            }
         }
-        Picture p;
-        bool preview=false;
-        try {
-            if(j.edge) p.bitmap=readThumbnail(decoder,dir,j.key,j.path,j.edge,j.priority==Refine?nullptr:&preview);
-            else {
-                p.path=std::move(j.path);
+        if(!j.edge){
+            Picture p;
+            p.path=std::move(j.path);
+            try {
                 p.exif=readExif(p.path);
-                fileInfo(p.path,p.bytes,p.modified,p.created);
+                if(!cancel) fileInfo(p.path,p.bytes,p.modified,p.created);
                 for(int edge:{8192,4096}){
-                    p.bitmap=decoder.decode(p.path,edge,&p.info,true,p.exif.orientation);
+                    if(cancel) break;
+                    p.bitmap=decoder.decode(p.path,edge,&p.info,true,p.exif.orientation,
+                                            [this]{return cancel.load();});
                     if(p.bitmap) break;
                 }
-            }
-        } catch(...) { p.bitmap={}; }
-        {
+            } catch(...) { p.bitmap={}; }
+            std::lock_guard guard(mutex);
+            loading=false;
+            if(cancel) continue;
+            decoded=std::move(p);
+        } else {
+            bool preview=false;
+            Bitmap tile;
+            try { tile=readThumbnail(decoder,dir,j.key,j.path,j.edge,j.priority==Refine?nullptr:&preview); }
+            catch(...) {}
             std::lock_guard guard(mutex);
             if(stop) return;
-            ready.push_back({j.key,j.edge!=0,preview,std::move(p)});
+            ready.push_back({j.key,preview,std::move(tile)});
         }
         app::requestUpdate();
     }
@@ -175,34 +215,31 @@ void Images::retryFailed(){
 }
 void Images::poll(){
     ++frame;
+    std::optional<Picture> pic;
     std::deque<Result> done;
     {
         std::lock_guard guard(mutex);
+        pic.swap(decoded);
         done.swap(ready);
-        for(const auto& r:done){
-            if(r.thumbnail) activeTiles.erase(r.key);
-            else --loading;
-        }
+        for(const auto& r:done) activeTiles.erase(r.key);
     }
     if(!done.empty()) signal.notify_all();
-    for(auto& r:done){
-        auto& pic=r.image;
-        if(!r.thumbnail){
-            if(r.key!=serial) continue;
-            pic.loaded=true;
-            pic.texture=upload(pic.bitmap);
-            current=std::move(pic);
-        } else {
-            auto& entry=cache[r.key];
-            auto texture=upload(pic.bitmap);
-            if(!texture && entry.texture){
-                entry.preview=false;
-                continue;
-            }
-            memory-=entry.bytes;
-            entry={std::move(texture),frame,pic.bitmap.rgba.size(),r.preview};
-            memory+=entry.bytes;
+    if(pic){
+        pic->loaded=true;
+        pic->texture=upload(pic->bitmap);
+        if(pic->info.extraFrames.empty()) pic->bitmap={};
+        current=std::move(*pic);
+    }
+    for(const auto& r:done){
+        auto& entry=cache[r.key];
+        auto texture=upload(r.bitmap);
+        if(!texture && entry.texture){
+            entry.preview=false;
+            continue;
         }
+        memory-=entry.bytes;
+        entry={std::move(texture),frame,r.bitmap.rgba.size(),r.preview};
+        memory+=entry.bytes;
     }
 }
 const Texture* Images::thumbnail(const Photo& p,int edge){
@@ -262,7 +299,7 @@ void Images::finishFrame(){
         }
     }
     std::lock_guard guard(mutex);
-    while(!pending.empty() && pending.back().edge) pending.pop_back();
+    pending.clear();
     for(auto& batch:next){
         for(auto& j:batch)
             if(!activeTiles.count(j.key)) pending.push_back(std::move(j));
@@ -272,6 +309,6 @@ void Images::finishFrame(){
 }
 bool Images::busy(){
     std::lock_guard guard(mutex);
-    return !pending.empty() || loading || !activeTiles.empty();
+    return loading || !requested.empty() || decoded || !pending.empty() || !activeTiles.empty();
 }
 } // namespace sprig

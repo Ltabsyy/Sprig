@@ -61,7 +61,8 @@ void Sprig::viewer(Ui& u){
     tabsBar(u);
     if(active<0){welcome(u,true);return;}
     if(editing && changed){
-        edited=upload(editor.image(),edited);
+        if(editor.dirty()) edited=upload(editor.image(),edited);
+        else edited.reset();
         ++generation;changed=false;
     }
     const float space=width-rail;
@@ -184,10 +185,9 @@ void Sprig::viewerActions(Ui& u,float y,float right){
 void Sprig::canvas(Ui& u,float w,float h,float top){
     auto& t=tab();
     auto& p=images.current;
-    const auto& b=editing?editor.image():p.bitmap;
     const bool full=frame.fullscreen();
     bool turned=t.turns%2!=0;
-    int bw=editing?b.width:p.info.width, bh=editing?b.height:p.info.height;
+    int bw=editing?editor.image().width:p.info.width, bh=editing?editor.image().height:p.info.height;
     int iw=std::max(1,turned?bh:bw),ih=std::max(1,turned?bw:bh);
     const float padding=full?0:42;
     fit=std::max(.00001f,std::min((w-padding)/iw,(h-padding)/ih));
@@ -220,7 +220,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             }
             u.rect("animate").size(1,1).color(clear).onFrame([](float){}).build();
         }
-        const auto& source=editing?edited:p.texture;
+        const auto& source=editing && editor.dirty()?edited:p.texture;
         if(!source){
             label(u,"loading",p.loaded?"无法读取这张图片":"正在载入…",0,h/2-19,w,38,15,full?darkPalette.gray:theme.gray,400,Align::Center);
             return;
@@ -326,8 +326,8 @@ void Sprig::properties(Ui& u,float panel,float h){
     if(!ext.empty()) ext.erase(0,1);
     for(auto& c:ext) c=char(std::toupper((unsigned char)c));
     fields.emplace_back("尺寸",dimensions(p.info.width,p.info.height));
-    if(!p.info.vectorImage && p.bitmap && (p.bitmap.width<p.info.width || p.bitmap.height<p.info.height))
-        fields.emplace_back("预览尺寸",dimensions(p.bitmap.width,p.bitmap.height));
+    if(p.reduced())
+        fields.emplace_back("预览尺寸",dimensions(p.texture->descriptor().width,p.texture->descriptor().height));
     fields.emplace_back("格式",ext=="JPG"?"JPEG":ext);
     fields.emplace_back("大小",humanSize(p.bytes));
     fields.emplace_back("修改时间",p.modified);

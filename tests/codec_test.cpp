@@ -57,6 +57,18 @@ static void testFiltering(const fs::path& path) {
         }
     }
     assert(savePngCopy(source, path.u8string()));
+    // Cancel during a read, then reuse the same worker for both a full image
+    // and a reduction. Neither may contain partial pixels from the first job.
+    Decoder worker;
+    DecodeInfo info;
+    for (int edge : {8192, 97}) {
+        int checks = 0;
+        assert(!worker.decode(path.u8string(), edge, &info, true, 1, [&]{ return ++checks >= 4; }));
+        assert(checks >= 4 && !info.width && !info.height);
+        auto retry = worker.decode(path.u8string(), edge, &info, true, 1, []{ return false; });
+        assert(retry && retry.rgba == decode(path.u8string(), edge).rgba);
+        assert(info.width == n && info.height == n);
+    }
     auto tile = decodeThumbnail(path.u8string(), 97);
     assert(tile && tile.width==97 && tile.height==97);
     for (int y=5; y<92; ++y) {

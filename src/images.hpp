@@ -4,11 +4,13 @@
 #include "exif.hpp"
 #include "library.hpp"
 #include "eui/image.h"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -16,16 +18,21 @@
 namespace sprig {
 using Texture = std::shared_ptr<const eui::GpuImage>;
 Texture upload(const Bitmap& bitmap, Texture reuse = {});
+Bitmap readTexture(const Texture& texture);
 
 struct Picture {
     std::string path;
-    Bitmap bitmap;
+    Bitmap bitmap; // After upload only animations need the first frame on the CPU.
     DecodeInfo info;
     Exif exif;
     Texture texture;
     std::uint64_t bytes = 0;
     std::string modified, created;
     bool loaded = false;
+    bool reduced() const {
+        return texture && !info.vectorImage &&
+            (texture->descriptor().width!=info.width || texture->descriptor().height!=info.height);
+    }
 };
 
 struct SampleArea {
@@ -61,19 +68,21 @@ public:
     Picture current;
 private:
     enum Priority { Visible, Nearby, Refine };
-    // A full image (edge == 0) uses its request serial instead of a tile key.
     struct Job { std::string path; std::uint64_t key; int edge; Priority priority=Visible; };
-    struct Result { std::uint64_t key; bool thumbnail, preview; Picture image; };
+    struct Result { std::uint64_t key; bool preview; Bitmap bitmap; };
     struct Entry { Texture texture; std::uint64_t used, bytes; bool preview; };
     void run(bool foreground);
     std::filesystem::path dir;
-    std::uint64_t serial=0, frame=0, memory=0;
+    std::uint64_t frame=0, memory=0;
     std::vector<Job> next[3]; // Visible gaps, adjacent rows, full-quality replacements.
     std::unordered_map<std::uint64_t,Entry> cache;
     std::mutex mutex;
     std::condition_variable signal;
-    bool stop=false;
-    unsigned loading=0;
+    bool stop=false, loading=false;
+    // One full-size decode at a time. A new request replaces any pending result.
+    std::atomic_bool cancel{false};
+    std::string requested;
+    std::optional<Picture> decoded;
     std::unordered_set<std::uint64_t> activeTiles;
     std::deque<Job> pending;
     std::deque<Result> ready;

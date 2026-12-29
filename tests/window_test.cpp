@@ -17,16 +17,6 @@
 namespace app {
 static const char* checkSampler() {
     using namespace sprig;
-    auto read = [](const Texture& texture) {
-        const auto& d=texture->descriptor();
-        Bitmap b{d.width,d.height,vector<unsigned char>(d.width*d.height*4)};
-        GLint previous=0;
-        glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous);
-        glBindTexture(GL_TEXTURE_2D,d.texture);
-        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,b.rgba.data());
-        glBindTexture(GL_TEXTURE_2D,previous);
-        return b;
-    };
     PhotoSampler sampler;
     Bitmap pattern{64,64,vector<unsigned char>(64*64*4,255)};
     for(int y=0;y<64;y++) for(int x=0;x<64;x++){
@@ -35,6 +25,12 @@ static const char* checkSampler() {
         else {p[0]=p[3]=(x%2)*255;p[1]=0;p[2]=255-p[3];}
     }
     auto source=upload(pattern);
+    glPixelStorei(GL_PACK_ROW_LENGTH,31);
+    auto original=readTexture(source);
+    GLint row=0;
+    glGetIntegerv(GL_PACK_ROW_LENGTH,&row);
+    glPixelStorei(GL_PACK_ROW_LENGTH,0);
+    if(row!=31 || original.rgba!=pattern.rgba) return "raw texture pixels or pack state";
     if(!source || sampler.sample(source,0,{64,64,8,2,40,50},false)!=source)
         return "identity filter";
     for(bool moving:{true,false}){
@@ -42,7 +38,8 @@ static const char* checkSampler() {
         auto tex=sampler.sample(source,0,area,moving);
         if(!tex || tex->descriptor().width!=12 || tex->descriptor().height!=10 ||
            sampler.sample(source,0,area,moving)!=tex) return "visible area filter or cache";
-        const auto b=read(tex);
+        const auto b=readTexture(tex);
+        if(!b) return "filtered pixels";
         auto p=b.rgba.data()+(5*12+1)*4;
         if(std::abs(p[0]-188)>2 || p[0]!=p[1] || p[1]!=p[2] || p[3]!=255)
             return moving?"trilinear light level":"Lanczos light level";
@@ -55,15 +52,16 @@ static const char* checkSampler() {
         p[0]=p[1]=p[2]=x<32?65:204; p[3]=255;
     }
     source=upload(pattern,source);
-    auto quick=read(sampler.sample(source,1,{512,512,200,300,120,1},true));
+    auto quick=readTexture(sampler.sample(source,1,{512,512,200,300,120,1},true));
     if(quick.width!=120 || quick.rgba[0]!=65 || quick.rgba[119*4]!=204) return "live magnification";
-    auto large=read(sampler.sample(source,1,{512,512,200,300,120,1},false));
+    auto large=readTexture(sampler.sample(source,1,{512,512,200,300,120,1},false));
     if(large.width!=120 || large.rgba[0]!=65 || large.rgba[119*4]!=204) return "panned zoom";
     for(int i=0;i<120;i++) if(large.rgba[i*4]<64 || large.rgba[i*4]>205)
         return "magnification ringing";
     std::fill(pattern.rgba.begin(),pattern.rgba.end(),255);
     source=upload(pattern,source);
-    if(read(sampler.sample(source,2,{512,512,200,300,120,1},false)).rgba[0]!=255)
+    auto updated=readTexture(sampler.sample(source,2,{512,512,200,300,120,1},false));
+    if(!updated || updated.rgba[0]!=255)
         return "stale edited texture";
     return nullptr;
 }
@@ -77,6 +75,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static float beforeEdit=0;
     static vector<Photo> neighbors;
     static fs::path large;
+    static const Bitmap pixels{3,2,{51,52,53,255, 65,66,67,71, 90,91,92,0,
+                                    10,11,12,128, 20,21,22,36, 30,31,32,255}};
     static fs::path scrollFolder;
     static fs::path trip,outing;
     static const auto deep=fs::u8path("杭州/西湖风景区/白堤/断桥/夜景");
@@ -265,6 +265,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         beforeEdit=a.rail;
         if(!click("edit")) return fail("editor");
     }else if(stage==3){
+        if(a.edited || a.editor.image().rgba!=decode(a.tab().path).rgba) return fail("oriented edit pixels");
         if(!a.editing || a.tab().turns || !a.tab().info || ui.find("props") || ui.find("preview") ||
            !ui.find("rail") || !ui.find("rail.split") || a.rail!=beforeEdit || ui.find("next") || ui.find("star"))
             return fail("editor panels");
@@ -416,6 +417,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         }
     }else if(stage==17){
         if(!a.images.current.loaded) return 0;
+        if(a.images.current.bitmap.rgba.capacity()) return fail("retained 4K CPU pixels");
         auto photo=ui.find("photo");
         if(!photo || !photo->gpuImage || photo->gpuImage==a.images.current.texture ||
            photo->gpuImage->descriptor().width!=std::lround(photo->width.value*a.dpi) ||
@@ -649,7 +651,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("actual")) return fail("editor zoom action");
     }else if(stage==47){
         if(!ui.find("actual.t") || ui.find("actual.t")->text!="100%" || !ui.find("photo") ||
-           ui.find("photo")->gpuImage!=a.edited || !click("fit")) return fail("editor original pixels");
+           a.edited || ui.find("photo")->gpuImage!=a.images.current.texture || !click("fit")) return fail("editor original pixels");
         if(!click("turn.l") || !click("all") || !a.dirty() || a.modal!=Modal::Unsaved)
             return fail("sidebar bypassed unsaved changes");
     }else if(stage==48){
@@ -1143,6 +1145,12 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         a.library.remove(folder.id);
     }else if(stage==106){
         if(a.library.folders().size()!=beforeImport) return 0;
+        for(int i=0;i<8;i++) a.images.show(((i%2?trip:outing)/"a.jpg").u8string());
+        a.images.show({});
+        if(!savePngCopy(pixels,large.u8string())) return fail("new RGBA fixture");
+        a.open({large.u8string()});
+    }else if(stage==107){
+        if(!a.images.current.loaded || a.images.busy()) return 0;
         fs::remove(trip/fs::u8path("夜景/断桥/b.jpg"));
         fs::remove(trip/fs::u8path("夜景/断桥"));
         for(const auto& folder:{trip,outing}){
@@ -1153,6 +1161,30 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             fs::remove(folder);
         }
         fs::remove(scrollFolder);
+        if(a.images.current.path!=large.u8string() || !fs::remove(large)) return fail("latest photo");
+        press(Key::E);
+        if(!a.editing || a.editor.image().rgba!=pixels.rgba) return fail("edit offline original");
+        if(!a.editor.beginStroke(.5f,.5f,1,0xff0000,false)) return fail("paint on offline photo");
+        a.editor.endStroke();
+        a.changed=true;
+    }else if(stage==108){
+        if(!a.edited || readTexture(a.edited).rgba!=a.editor.image().rgba ||
+           readTexture(a.images.current.texture).rgba!=pixels.rgba) return fail("edited original in place");
+        press(Key::Z,true);
+    }else if(stage==109){
+        if(a.edited || a.dirty() || a.editor.image().rgba!=pixels.rgba) return fail("undo to original texture");
+        press(Key::Escape);
+        if(!savePngCopy({8193,1,vector<unsigned char>(8193*4,255)},large.u8string())) return fail("replace photo");
+        press(Key::E);
+        if(!a.editing || a.editor.image().rgba!=pixels.rgba) return fail("edit after replacement");
+        press(Key::Escape);
+        press(Key::F5);
+    }else if(stage==110){
+        if(!a.images.current.loaded) return 0;
+        if(!a.images.current.reduced() || a.images.current.info.width!=8193 ||
+           a.images.current.texture->descriptor().width!=8192) return fail("reloaded reduced preview");
+        press(Key::E);
+        if(a.editing || !fs::remove(large)) return fail("reduced preview is read only");
         return 1;
     }
     stageStarted=now(); ++stage; requestUpdate(); return 0;

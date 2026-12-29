@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "codec.hpp"
+#include "formats.hpp"
 #include "resample.hpp"
 #include "exif.hpp"
 
@@ -373,36 +374,33 @@ Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& 
 }
 #endif
 
-static std::string extension(const fs::path& path) {
-    auto ext = path.extension().u8string();
-    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    return ext;
-}
-Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool display, bool square,
-                           bool* preview) {
+Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, Mode mode,
+                           int orientation, bool* preview) {
     if (info) *info = {};
     try {
         const auto file = fs::u8path(path);
         std::error_code ec;
         if (maxEdge < 0 || fs::file_size(file, ec) > maxFileSize || ec) return {};
         DecodeInfo details;
-        const auto ext = extension(file);
+        const auto ext = imageExtension(file);
+        const bool square = mode == Mode::Thumbnail;
+        const bool display = mode == Mode::Display;
         Bitmap bitmap;
-        if (ext == ".svg") {
+        if (ext == "svg") {
             auto data = readFile(file, 8 * MiB);
             if (data.empty()) return {};
             data.push_back(0);
             bitmap = rasterize(reinterpret_cast<char*>(data.data()), maxEdge, details, square, display);
         }
-        else if (ext == ".gif") bitmap = readGif(file, maxEdge, details, info && display, square);
+        else if (ext == "gif") bitmap = readGif(file, maxEdge, details, info && display, square);
         else {
             if (!backend) backend = std::make_unique<Backend>();
             bitmap = backend->readRaster(file, maxEdge, details, square, preview);
             if (bitmap) {
-                const auto tag = readOrientation(path);
-                if (tag >= 2 && tag <= 8) {
-                    bitmap = orient(bitmap, tag);
-                    if (tag >= 5) std::swap(details.width, details.height);
+                if (orientation < 1 || orientation > 8) orientation = readOrientation(path);
+                if (orientation != 1) {
+                    bitmap = orient(bitmap, orientation);
+                    if (orientation >= 5) std::swap(details.width, details.height);
                 }
             }
         }
@@ -413,17 +411,17 @@ Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* inf
     }
 }
 
-Bitmap Decoder::decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay) {
-    return decodeImpl(path, maxEdge, info, forDisplay, false);
+Bitmap Decoder::decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay, int orientation) {
+    return decodeImpl(path, maxEdge, info, forDisplay ? Mode::Display : Mode::Normal, orientation);
 }
 
 Bitmap Decoder::thumbnail(const std::string& path, int edge, bool* preview) {
     if (preview) *preview = false;
     if (edge < 1 || edge > 4096) return {};
-    auto tile = decodeImpl(path, edge, nullptr, false, true, preview);
+    auto tile = decodeImpl(path, edge, nullptr, Mode::Thumbnail, 0, preview);
     if (!tile && preview && *preview) {
         *preview = false;
-        return decodeImpl(path, edge, nullptr, false, true);
+        return decodeImpl(path, edge, nullptr, Mode::Thumbnail);
     }
     return tile;
 }
@@ -472,7 +470,7 @@ Bitmap rotated(const Bitmap& image, int turns) {
 bool savePngCopy(const Bitmap& image, const std::string& path) {
     try {
         const auto file = fs::u8path(path);
-        if (!image || !fits(image.width, image.height) || extension(file) != ".png" ||
+        if (!image || !fits(image.width, image.height) || imageExtension(file) != "png" ||
             path.find('\0') != std::string::npos) return false;
         // Require a fresh path atomically, even on runtimes without C11 "x"
         // mode, and even if another process creates it after the save dialog.

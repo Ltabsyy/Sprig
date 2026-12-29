@@ -159,6 +159,13 @@ int main(int argc, char** argv) {
     assert(info.width == 320 && info.height == 480);
     auto full = decode(input.u8string(), 0);
     assert(full && full.width == 320 && full.height == 480);
+    Decoder viewer;
+    const auto exif = readExif(input.u8string());
+    assert(exif.orientation == 6);
+    auto oriented = viewer.decode(input.u8string(), 8192, &info, true, exif.orientation);
+    assert(oriented.rgba == full.rgba && info.width == 320 && info.height == 480);
+    auto upright = viewer.decode(input.u8string(), 8192, &info, true, 1);
+    assert(upright.width == 480 && upright.height == 320 && rotated(upright, 1).rgba == full.rgba);
     auto square = decodeThumbnail(input.u8string(), 300);
     assert(square && square.width == 300 && square.height == 300);
     bool previewOnly = true;
@@ -168,7 +175,6 @@ int main(int argc, char** argv) {
     assert(native && native.width == 320 && native.height == 320);
     assert(std::equal(native.rgba.begin(), native.rgba.end(), full.rgba.begin()+80*320*4));
     assert(!savePngCopy(full, input.u8string()));
-    assert(readExif(input.u8string()).orientation == 6);
     full.rgba[3] = 127;
     assert(savePngCopy(full, path.u8string()));
     assert(!savePngCopy(thumb, path.u8string()));

@@ -135,6 +135,13 @@ int main() {
     assert(layout.ticks[1].label == "2.2" && layout.ticks[1].y == 100);
     assert(layout.ticks[2].label == "1月" && layout.ticks[2].y == 350);
 
+    layout.build(photos, {4,92,8}, false, 450, false, true, 0);
+    assert(layout.days.empty() && layout.ticks.empty());
+    assert(layout.dateIndex(photos).size()==3 && layout.days[1].first==2);
+    assert(layout.dateIndex(photos)[1].count==5 && layout.ticks.empty());
+    layout.build(photos, {4,92,8}, true, 450, false, true, 0);
+    assert(layout.days.size()==3 && layout.ticks.empty() && layout.rows.front().header);
+
     layout.build(photos, {4,92,8}, true, 450);
     assert(periods(layout,9)==std::vector<Period>{Period::Year});
     assert(layout.height==338 && layout.days.size()==3);
@@ -168,7 +175,7 @@ int main() {
         }
     }
     layout.build(photos,{3,32,2},true,135,true,false);
-    assert(layout.days.empty() && layout.ticks.empty() && layout.rows.size()==3);
+    assert(layout.dateIndex(photos).empty() && layout.ticks.empty() && layout.rows.size()==3);
     assert(layout.yFor(3)==54 && layout.firstAt(51)==0 && layout.firstAt(52)==3);
     layout.build(photos,{3,32,2},true,135,false,true);
     assert(layout.headerHeight==32 && layout.yFor(0,false)==32 && layout.yFor(2)==0 && layout.yFor(3)==66);

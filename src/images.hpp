@@ -6,6 +6,7 @@
 #include "eui/image.h"
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -60,18 +61,20 @@ public:
     Picture current;
 private:
     enum Priority { Visible, Nearby, Refine };
-    struct Job { std::string path, key; int edge; std::uint64_t serial; Priority priority=Visible; };
-    struct Result { Job job; Picture image; bool preview; };
+    // A full image (edge == 0) uses its request serial instead of a tile key.
+    struct Job { std::string path; std::uint64_t key; int edge; Priority priority=Visible; };
+    struct Result { std::uint64_t key; bool thumbnail, preview; Picture image; };
     struct Entry { Texture texture; std::uint64_t used, bytes; bool preview; };
     void run(bool foreground);
-    std::string dir;
+    std::filesystem::path dir;
     std::uint64_t serial=0, frame=0, memory=0;
     std::vector<Job> next[3]; // Visible gaps, adjacent rows, full-quality replacements.
-    std::unordered_map<std::string,Entry> cache;
+    std::unordered_map<std::uint64_t,Entry> cache;
     std::mutex mutex;
     std::condition_variable signal;
     bool stop=false;
-    std::unordered_set<std::string> active;
+    unsigned loading=0;
+    std::unordered_set<std::uint64_t> activeTiles;
     std::deque<Job> pending;
     std::deque<Result> ready;
     std::vector<std::thread> workers;

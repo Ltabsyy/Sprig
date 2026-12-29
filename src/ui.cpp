@@ -4,7 +4,6 @@
 #include "platform.hpp"
 #include "components/input.h"
 #include <GLFW/glfw3.h>
-#include <array>
 #include <cmath>
 
 namespace sprig {
@@ -52,18 +51,19 @@ static string albumLabel(const string& text,float width,int weight){
     }
     return text.substr(0,bytes[left])+"…"+text.substr(bytes[right]);
 }
-vector<string> wrapText(const string& s,float width){
+vector<string> wrapText(const string& s,float width,std::size_t limit){
     vector<string> lines;
     if(measure(s,13)<=width+2 && s.find('\n')==string::npos) return {s};
     // Prefer directory, word and time-zone boundaries for long values.
-    auto metrics=core::TextPrimitive::measureTextMetrics(s,{},13*1.25f*scaleFactor());
+    const float scale=scaleFactor();
+    auto metrics=core::TextPrimitive::measureTextMetrics(s,{},13*1.25f*scale);
     const auto& bytes=metrics.byteIndices;
     const auto& pos=metrics.caretX;
     if(bytes.size()<2 || pos.size()!=bytes.size()) return {s};
     size_t begin=0;
     while(begin+1<bytes.size()){
         size_t next=begin+1,split=0;
-        while(next+1<bytes.size() && pos[next+1]-pos[begin]<=width*scaleFactor()){
+        while(next+1<bytes.size() && pos[next+1]-pos[begin]<=width*scale){
             char prev=s[bytes[next]-1];
             if(prev=='\\' || prev=='/' || prev==' ') split=next;
             if(prev=='\n') break;
@@ -72,6 +72,10 @@ vector<string> wrapText(const string& s,float width){
         if(next+1<bytes.size() && split>begin) next=split;
         lines.push_back(s.substr(bytes[begin],bytes[next]-bytes[begin]));
         begin=next;
+    }
+    if(limit && lines.size()>limit){
+        lines[limit-1]="…"+lines.back();
+        lines.resize(limit);
     }
     return lines;
 }
@@ -204,12 +208,8 @@ void Sprig::showHint(Ui& u,const string& text,float center,float top,float botto
     const float gap=7, left=beside?rail+gap:8;
     const float w=std::min(width-left-8,measure(text,13)+22);
     if(w<24) return;
-    auto lines=beside?wrapText(text,w-22):vector<string>{text};
     const auto limit=std::size_t(std::max(1,int((height-26)/20)));
-    if(lines.size()>limit){
-        lines[limit-1]="…"+lines.back();
-        lines.resize(limit);
-    }
+    auto lines=beside?wrapText(text,w-22,limit):vector<string>{text};
     const float h=10+20*lines.size();
     const float x=beside?left:std::clamp(center-w/2,8.f,std::max(8.f,width-w-8));
     float y=beside?std::clamp((top+bottom-h)/2,8.f,std::max(8.f,height-h-8)):bottom+gap;
@@ -226,7 +226,7 @@ void slider(Ui& u,const string& id,float x,float y,float w,float value,std::func
     box(u,id+".rail",x,y-1.5f,w,3,theme.track,1.5f);
     box(u,id+".fill",x,y-1.5f,value*w,3,theme.green,1.5f);
     box(u,id+".thumb",x+value*w-6,y-6,12,12,theme.green,6);
-    auto set=[=](double px){change(std::clamp((float(px)/scaleFactor()-x)/w,0.f,1.f));};
+    auto set=[x,w,change=std::move(change)](double px){change(std::clamp((float(px)/scaleFactor()-x)/w,0.f,1.f));};
     u.rect(id).position(x-6,y-13).size(w+12,26).color(clear)
         .onPress([set](auto& e,auto&){set(e.x);}).onDrag([set](auto& e){set(e.x);}).build();
 }
@@ -269,7 +269,7 @@ void Sprig::sidebarSplitter(Ui& u){
             const int next=std::clamp(int(std::round(x)),Preferences::railMin,railLimit(width));
             if(next==rail) return;
             prefs.railWidth=next;
-            if(viewing && active>=0) tab().previewUntil=now()+.12;
+            if(viewing && active>=0) tab().preview();
         })
         .onClick([this]{
             if(split.moved) return;
@@ -360,8 +360,8 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
     auto& side=frame.side;
     side={slim?14.f:rail-46,13,35,35};
     button(u,"collapse","side","",side.x,side.y,side.w,side.h,[this]{toggleSide();});
-    auto nav=[&](string id,string glyph,string text,float y,bool selected,Action action){
-        button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action]{check(action);},selected?Selected:Normal,Align::Left);
+    auto nav=[&](const string& id,const string& glyph,const string& text,float y,bool selected,Action action){
+        button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action=std::move(action)]{check(action);},selected?Selected:Normal,Align::Left);
     };
     nav("all","grid","所有照片",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
     nav("favorites","heart","我的收藏",119,!viewing&&favorites,[this]{browse(0,true);});
@@ -385,7 +385,7 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
     float folderY=0;
     auto scrollFolders=[this](auto& e){folderScroll-=wheel(e,58);};
     u.stack("dirs").position(0,230).size(rail,avail).clip()
-        .onFileDrop([this](auto& e,auto&){drop(e);})
+        .onFileDrop(dropHandler())
         .onScroll(scrollFolders).content([&]{
         const auto first=std::size_t(folderScroll/44);
         float y=first*44.f-folderScroll;
@@ -394,19 +394,22 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
             if(y+42>=0){
                 auto id="dir"+to_string(f.id);
                 bool selected=!viewing&&root==f.id;
-                auto manage=[this,f,y]{
-                    managedFolder=f;
+                auto manage=[this,n=f.id,y]{
+                    const auto* folder=library.folder(n);
+                    if(!folder) return;
+                    managedFolder=*folder;
                     albumMenuY=230+y;
                     modal=Modal::AlbumMenu;
                 };
+                auto menu=[manage](auto&,auto&){manage();};
                 const auto row=buttonFill(selected?Selected:Normal);
                 u.rect(id).position(12,y).size(rail-24,40).radius(9)
                     .states(row.resting,row.hover,row.pressed)
                     .accessibleName(f.name)
                     .onHover([this,id](bool over){hover(id,over);})
                     .onClick([this,n=f.id]{check([this,n]{browse(n,false);});})
-                    .onFileDrop([this](auto& e,auto&){drop(e);})
-                    .onContextMenu([manage](auto&,auto&){manage();})
+                    .onFileDrop(dropHandler())
+                    .onContextMenu(menu)
                     .onScroll(scrollFolders).build();
                 Color c=f.offline?theme.red:selected?theme.green:theme.ink;
                 const float iconX=slim?23.f:f.parent?47.f:35.f;
@@ -421,7 +424,7 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
                             .states(fill.resting,fill.hover,fill.pressed)
                             .accessibleName((f.collapsed?"展开 ":"折叠 ")+f.name)
                             .onClick([this,n=f.id,closed=f.collapsed]{library.collapse(n,!closed);})
-                            .onContextMenu([manage](auto&,auto&){manage();})
+                            .onContextMenu(menu)
                             .onScroll(scrollFolders).build();
                         icon(u,arrow+".i",f.collapsed?"right":"down",iconX-19,y+12,16,selected?theme.green:theme.gray);
                     }
@@ -435,8 +438,8 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
                         .states(fill.resting,fill.hover,fill.pressed)
                         .accessibleName("管理相册 "+f.name)
                         .onHover([this,more](bool over){hover(more,over);})
-                        .onClick(manage).onContextMenu([manage](auto&,auto&){manage();})
-                        .onFileDrop([this](auto& e,auto&){drop(e);})
+                        .onClick(manage).onContextMenu(menu)
+                        .onFileDrop(dropHandler())
                         .onScroll(scrollFolders).build();
                     icon(u,more+".i","more",rail-40,y+11,18,selected?theme.green:theme.gray);
                     if(hovered==more){folderTip="管理相册";folderY=230+y;}
@@ -496,7 +499,7 @@ void Sprig::welcome(Ui& u,bool files){
         label(u,"shortcut","Ctrl + O",rail,top+141,width-rail,28,12,theme.gray,400,Align::Center);
     } else {
         button(u,"add.first","folder","添加文件夹",center-146,top+92,134,42,[this]{pick(true);},Primary);
-        button(u,"pics","","扫描系统图片目录",center+1,top+92,145,42,[this]{auto dir=picturesFolder();if(!dir.empty()) library.inspect({dir});else pick(true);},Soft);
+        button(u,"pics","","扫描系统图片目录",center+1,top+92,145,42,[this]{auto dir=picturesFolder();if(!dir.empty()) importFolders({dir});else pick(true);},Soft);
     }
 }
 void Sprig::addAlbumDialog(Ui& u){
@@ -545,11 +548,7 @@ void Sprig::addAlbumDialog(Ui& u){
 }
 void Sprig::renameAlbum(Ui& u){
     const float w=std::min(440.f,width-24),x=(width-w)/2;
-    auto lines=wrapText(managedFolder.path,w-74);
-    if(lines.size()>3){
-        lines[2]="…"+lines.back();
-        lines.resize(3);
-    }
+    auto lines=wrapText(managedFolder.path,w-74,3);
     const float h=249+20*lines.size(),y=(height-h)/2;
     auto cancel=[this]{modal=Modal::None;};
     auto saveName=[this]{
@@ -594,11 +593,7 @@ void Sprig::dialog(Ui& u){
     if(modal==Modal::Exclusions){excludedFolders(u);return;}
     bool settings=modal==Modal::Settings, remove=modal==Modal::Remove;
     const float w=std::min(remove?454.f:410.f,width-20);
-    auto lines=remove?wrapText(managedFolder.path,w-48):vector<string>{};
-    if(lines.size()>3){
-        lines[2]="…"+lines.back();
-        lines.resize(3);
-    }
+    auto lines=remove?wrapText(managedFolder.path,w-48,3):vector<string>{};
     const float extra=remove?8.f+20*lines.size():0;
     const float h=settings?392:206+extra,x=(width-w)/2;
     float y=(height-h)/2;
@@ -618,7 +613,7 @@ void Sprig::dialog(Ui& u){
         toggle("timeline","显示时间轴"+note,146,prefs.timeline);
         y+=42;
         label(u,"size.pref","缩略图 "+to_string(prefs.tile)+" px  ·  每行 "+to_string(columns)+" 张",x+24,y+147,w-142,34);
-        button(u,"default","","恢复默认",x+w-106,y+147,82,34,[this]{changeTile(198);saveSettings();},Soft);
+        button(u,"default","","恢复默认",x+w-106,y+147,82,34,[this]{prefs.setTile(Preferences::tileDefault);saveSettings();},Soft);
         box(u,"modal.rule",x+24,y+200,w-48,1,theme.line);
         artwork(u,"about.logo",logo,x+22,y+220,43);
         label(u,"about.name",string("枝头 Sprig  ")+version,x+78,y+213,w-98,27,16,theme.green,600);

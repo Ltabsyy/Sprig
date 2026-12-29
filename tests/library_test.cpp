@@ -32,6 +32,18 @@ void write(const fs::path& path, const char* bytes = "") {
     file << bytes;
     if (!file) throw std::runtime_error("Cannot write fixture");
 }
+void renameFixture(const fs::path& from, const fs::path& to) {
+    // Windows may briefly hold a handle on a directory just moved offline.
+    const auto deadline = Clock::now()+2s;
+    std::error_code ec;
+    do {
+        fs::rename(from, to, ec);
+        if (!ec) return;
+        if (ec != std::errc::permission_denied && ec != std::errc::device_or_resource_busy) break;
+        std::this_thread::sleep_for(20ms);
+    } while (Clock::now() < deadline);
+    throw fs::filesystem_error("rename test directory", from, to, ec);
+}
 template<class Predicate>
 void waitFor(Library& lib, const char* stage, Predicate ready) {
     auto deadline = Clock::now() + 10s;
@@ -91,6 +103,10 @@ void subfolders(const fs::path& base) {
         assert(nodes[3].parent==middle && nodes[3].source==root);
         filter(lib, root, false, "");
         assert(lib.photos().size()==1 && lib.photos()[0].name=="cover.jpg");
+        const auto local = lib.snapshot();
+        lib.setScope(root, false);
+        waitFor(lib, "pin automatic local scope", [&]{ return lib.folder(root)->scope==0; });
+        assert(lib.snapshot()==local);
         filter(lib, middle, false, "");
         assert(lib.photos().size()==1 && lib.photos()[0].root==leaf);
         lib.favorite(fs::canonical(star).u8string());
@@ -102,9 +118,11 @@ void subfolders(const fs::path& base) {
         lib.setScope(root, true);
         waitFor(lib, "summary without scanning", [&]{ return lib.paused && lib.photos().size()==3; });
         assert(!lib.busy && !lib.folder(middle)->aggregate());
+        const auto summary = lib.snapshot();
+        lib.setScope(root, true);
         lib.collapse(root, true);
         waitFor(lib, "fold", [&]{ return lib.sidebar().size()==1; });
-        assert(lib.photos().size()==3);
+        assert(lib.photos().size()==3 && lib.snapshot()==summary);
         lib.pause(false);
         lib.add(parent.u8string(), Subfolders::Tree);
         waitFor(lib, "duplicate source", [&]{ return lib.added==root && !lib.message.empty(); });
@@ -116,7 +134,7 @@ void subfolders(const fs::path& base) {
         assert(lib.sidebar().size()==1 && lib.folder(leaf)->name=="夜色");
         assert(lib.folder(root)->aggregate() && !lib.folder(middle)->aggregate());
         filter(lib, root, false, "夜色");
-        assert(lib.photos().size()==1 && lib.photos()[0].favorite);
+        assert(lib.photos().size()==1 && lib.isFavorite(lib.photos()[0].path));
         lib.setAlbumName(middle, "姑苏");
         filter(lib, root, false, "姑苏");
         assert(lib.photos().size()==1 && lib.photos()[0].root==leaf);
@@ -125,6 +143,11 @@ void subfolders(const fs::path& base) {
         lib.exclude(middle, true);
         waitFor(lib, "exclude", [&]{ return lib.exclusions().size()==1 && lib.photos().empty(); });
         assert(lib.folders().size()==2 && lib.folder(root)->total==2);
+        const auto hidden = fs::canonical(star).u8string();
+        lib.favorite(hidden);
+        assert(!lib.isFavorite(hidden));
+        waitFor(lib, "reject toggle in hidden branch", [&]{ return !lib.message.empty(); });
+        assert(lib.isFavorite(hidden));
         filter(lib, 0, true, "");
         assert(lib.photos().empty());
         filter(lib, 0, false, "");
@@ -161,6 +184,7 @@ void subfolders(const fs::path& base) {
         lib.remove(root);
         waitFor(lib, "remove whole tree", [&]{ return lib.folders().empty(); });
         assert(lib.photos().empty() && lib.exclusions().empty() && fs::exists(star));
+        assert(!lib.isFavorite(fs::canonical(star).u8string()));
     }
     {
         Library lib(profile);
@@ -259,7 +283,7 @@ void sharedAlbums(const fs::path& base) {
         assert(!lib.folder(independent)->aggregate() && lib.folder(child)->aggregate());
         lib.setScope(independent,true);
         filter(lib,independent,true,"");
-        assert(lib.photos().size()==1 && lib.photos()[0].favorite);
+        assert(lib.photos().size()==1 && lib.isFavorite(lib.photos()[0].path));
         lib.exclude(child,true);
         waitFor(lib,"private exclusion",[&]{return !lib.folder(child);});
         assert(lib.photos().size()==1 && lib.photos()[0].path==star);
@@ -273,6 +297,7 @@ void sharedAlbums(const fs::path& base) {
         lib.remove(root);
         waitFor(lib,"preserve independent root",[&]{return !lib.busy && lib.folders().size()==3;});
         assert(lib.folder(independent)->name=="周末" && lib.exclusions().empty());
+        assert(lib.isFavorite(star));
         filter(lib,0,true,"");
         assert(lib.photos().size()==1 && lib.photos()[0].path==star);
         // Import a parent after its child, then remove the old source before
@@ -301,7 +326,7 @@ void sharedAlbums(const fs::path& base) {
         waitFor(lib,"parent tree last",[&]{return !lib.busy && lib.folders().size()==8;});
         lib.remove(lib.topLevel(path));
         waitFor(lib,"remove independent",[&]{return lib.folders().size()==5;});
-        assert(lib.photos().size()==1 && lib.photos()[0].favorite && fs::exists(bridge/"bridge.jpg"));
+        assert(lib.photos().size()==1 && lib.isFavorite(lib.photos()[0].path) && fs::exists(bridge/"bridge.jpg"));
         lib.pause(true);
         lib.add(path,Subfolders::Ignore);
         waitFor(lib,"local overlap",[&]{return lib.paused && lib.topLevel(path);});
@@ -322,6 +347,68 @@ void sharedAlbums(const fs::path& base) {
         filter(lib,0,true,"");
         assert(lib.photos().size()==1 && lib.photos()[0].path==star);
     }
+}
+
+void favoriteUpdates(const fs::path& base) {
+    const auto root = base/"updates";
+    fs::create_directories(root/"nested");
+    write(root/"nested"/"image.jpg");
+    const auto path = fs::canonical(root/"nested"/"image.jpg").u8string();
+    std::atomic<int> replies{0};
+    Library lib((base/"updates-profile").u8string(), [&]{ ++replies; });
+    lib.add(root.u8string());
+    waitFor(lib, "new album", [&]{ return !lib.busy && lib.photos().size()==1; });
+    const int id = lib.folders().front().id;
+    const auto original = lib.snapshot();
+    const auto revision = lib.revision;
+    lib.favorite(path);
+    assert(lib.isFavorite(path));
+    lib.favorite(path);
+    assert(!lib.isFavorite(path));
+    lib.pause(true);
+    waitFor(lib, "rapid toggles", [&]{ return lib.paused; });
+    assert(!lib.isFavorite(path) && lib.snapshot()==original && lib.revision==revision);
+    filter(lib, id, false, "");
+    const auto album = lib.snapshot();
+    filter(lib, 0, false, "");
+    assert(lib.snapshot()==original);
+    filter(lib, id, false, "");
+    assert(lib.snapshot()==album);
+    filter(lib, id, false, "", {sprig::SortKey::Name, true});
+    assert(lib.snapshot()!=album);
+    filter(lib, id, false, "");
+    assert(lib.snapshot()==album);
+
+    // Deliver rejection, restoration and success in one poll, in that order.
+    lib.setScope(id, false);
+    waitFor(lib, "hide while paused", [&]{ return lib.photos().empty(); });
+    const int before = replies;
+    lib.favorite(path);
+    lib.setScope(id, true);
+    lib.favorite(path);
+    const auto deadline = Clock::now()+10s;
+    while (replies < before+3 && Clock::now() < deadline) std::this_thread::sleep_for(1ms);
+    assert(replies >= before+3 && lib.poll() && !lib.message.empty());
+    assert(lib.photos().size()==1 && lib.isFavorite(original->front().path));
+    assert(lib.snapshot()!=album);
+    filter(lib, 0, true, "");
+    assert(lib.photos().size()==1);
+    lib.favorite(path);
+    waitFor(lib, "leave favorites", [&]{ return lib.photos().empty(); });
+    assert(!lib.isFavorite(path));
+    filter(lib, id, false, "");
+    const auto beforeChange = lib.snapshot();
+    filter(lib, 0, false, "");
+    write(root/"nested"/"image.jpg", "changed");
+    lib.pause(false);
+    waitFor(lib, "new file stamp", [&]{ return !lib.busy && lib.photos().size()==1 && lib.photos().front().bytes==7; });
+    filter(lib, id, false, "");
+    assert(lib.snapshot()!=beforeChange && lib.photos().size()==1);
+    assert(lib.photos().front().bytes==7 && beforeChange->front().bytes==0);
+    lib.favorite(path);
+    lib.remove(id);
+    waitFor(lib, "remove after toggle", [&]{ return lib.folders().empty(); });
+    assert(!lib.isFavorite(path) && lib.photos().empty());
 }
 
 void bulkImport(const fs::path& base) {
@@ -357,10 +444,11 @@ void bulkImport(const fs::path& base) {
 }
 }
 
-int main() {
+int main() try {
     Fixture fixture;
     subfolders(fixture.base);
     sharedAlbums(fixture.base);
+    favoriteUpdates(fixture.base);
     bulkImport(fixture.base);
     const auto profile = (fixture.base / fs::u8path("数据")).u8string();
     const auto trip = fixture.base / fs::u8path("旅行");
@@ -429,10 +517,12 @@ int main() {
         assert(lib.photos().size() == 1 && lib.photos()[0].name == "封面.png");
         assert(snapshot->size() == count+2 && snapshot->back().name == "封面.png");
         filter(lib, id, false, "  上海/照片_107.jpg  ");
-        assert(lib.photos().size() == 1 && !lib.photos()[0].favorite);
+        assert(lib.photos().size() == 1 && !lib.isFavorite(lib.photos()[0].path));
         assert(lib.photos()[0].path == fs::canonical(path).u8string());
-        lib.favorite(lib.photos()[0].path);
-        waitFor(lib, "favorite", [&]{ return lib.photos().size() == 1 && lib.photos()[0].favorite; });
+        const auto single = lib.snapshot();
+        lib.favorite(single->front().path);
+        waitFor(lib, "favorite", [&]{ return lib.isFavorite(single->front().path); });
+        assert(lib.snapshot() == single);
         filter(lib, 0, true, "");
         assert(lib.photos().size() == 1 && lib.photos()[0].name == "照片_107.JpG");
         const auto starred = lib.snapshot();
@@ -448,25 +538,33 @@ int main() {
         filter(lib, 0, true, "初夏");
         assert(lib.photos().size() == 1 && lib.photos()[0].path == starred->front().path);
     }
-    fs::rename(trip, offline);
+    renameFixture(trip, offline);
     {
         Library lib(profile);
         waitFor(lib, "offline startup", [&]{ return !lib.busy && !lib.folders().empty(); });
         assert(lib.folders().front().aggregate() && lib.folders().front().offline && lib.folders().front().name == "初夏的上海");
         assert(lib.photos().size() == count+2);
         filter(lib, id, true, {});
-        assert(lib.photos().size() == 1 && lib.photos()[0].favorite);
-        fs::rename(offline, trip);
+        assert(lib.photos().size() == 1 && lib.isFavorite(lib.photos()[0].path));
+        renameFixture(offline, trip);
         fs::remove(cover);
         write(path, "new");
         lib.refresh(id);
         waitFor(lib, "reattach", [&]{ return !lib.busy && !lib.folders()[0].offline; });
         assert(lib.folders()[0].name == "初夏的上海");
-        assert(lib.photos().size() == 1 && lib.photos()[0].favorite && lib.photos()[0].bytes == 3);
+        assert(lib.photos().size() == 1 && lib.isFavorite(lib.photos()[0].path) && lib.photos()[0].bytes == 3);
         filter(lib, id, false, "");
         assert(lib.photos().size() == count);
         write(nested / "watch.bmp");
         waitFor(lib, "watcher", [&]{ return !lib.busy && lib.photos().size() == count+1; });
+        const auto watched = fs::canonical(nested / "watch.bmp").u8string();
+        lib.favorite(watched);
+        filter(lib, id, true, "watch.bmp");
+        assert(lib.photos().size()==1 && lib.isFavorite(watched));
+        fs::remove(nested / "watch.bmp");
+        lib.refresh(id);
+        waitFor(lib, "favorite removed by rescan", [&]{ return !lib.busy && lib.photos().empty(); });
+        assert(!lib.isFavorite(watched));
         lib.pause(true);
         lib.refresh(id);
         waitFor(lib, "paused refresh", [&]{ return lib.paused && lib.busy; });
@@ -505,4 +603,7 @@ int main() {
         assert(lib.photos().size() == 1 && lib.photos()[0].name == "real.jpg");
     }
     std::cout << "Library lifecycle passed\n";
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }

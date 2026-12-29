@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "library.hpp"
+#include "scan.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -18,22 +19,15 @@
 #include <utility>
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 #include <winsqlite/winsqlite3.h>
 #else
 #include <sqlite3.h>
-#include <sys/stat.h>
 #endif
 
 namespace sprig {
 namespace {
-namespace fs = std::filesystem;
-using Clock = std::chrono::steady_clock;
+using namespace indexing;
 using namespace std::chrono_literals;
-using Error = std::error_code;
 
 void check(sqlite3* db, int result) {
     if (result != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db));
@@ -53,6 +47,13 @@ struct Statement {
     void bind(int col, const std::string& value) {
         check(db, sqlite3_bind_text(stmt, col, value.data(), int(value.size()), SQLITE_TRANSIENT));
     }
+    template<class... Args>
+    int run(const Args&... args) {
+        int col = 1;
+        (bind(col++, args), ...);
+        next();
+        return sqlite3_changes(db);
+    }
     bool next() {
         const int result = sqlite3_step(stmt);
         if (result == SQLITE_ROW) return true;
@@ -65,153 +66,6 @@ struct Statement {
         return s ? reinterpret_cast<const char*>(s) : "";
     }
     std::int64_t number(int col) const { return sqlite3_column_int64(stmt, col); }
-};
-
-// Match canonical paths with the same case rules as the scanner, including
-// when an existing album is reached through a differently cased parent.
-struct PathLess {
-    bool operator()(const fs::path& a, const fs::path& b) const {
-#ifdef _WIN32
-        return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-#else
-        return a < b;
-#endif
-    }
-};
-
-bool contains(const fs::path& parent, const fs::path& child) {
-    auto a = parent.begin(), b = child.begin();
-    for (; a != parent.end(); ++a, ++b) {
-        if (b == child.end()) return false;
-#ifdef _WIN32
-        if (CompareStringOrdinal(a->c_str(), -1, b->c_str(), -1, TRUE) != CSTR_EQUAL)
-            return false;
-#else
-        if (*a != *b) return false;
-#endif
-    }
-    return true;
-}
-
-bool supported(const fs::path& file) {
-    auto ext = file.extension().u8string();
-    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    static const char* formats[] = {
-        ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".svg",
-        ".webp", ".tif", ".tiff", ".heic", ".heif", ".avif"
-    };
-    return std::find(std::begin(formats), std::end(formats), ext) != std::end(formats);
-}
-
-struct FileStamp {
-    std::int64_t ms, bytes;
-    int owner = 0;
-};
-
-// Use OS timestamps to avoid rounding each file through two calls to now()
-// (C++17 has no portable filesystem-clock to system-clock conversion).
-enum class Kind { Skip, Failed, Directory, Image };
-
-Kind classify(const fs::path& path, FileStamp& stamp) {
-    if (path.filename().native().front() == '.') return Kind::Skip;
-#ifdef _WIN32
-    WIN32_FILE_ATTRIBUTE_DATA entry{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &entry)) return Kind::Failed;
-    if (entry.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT))
-        return Kind::Skip;
-    if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return Kind::Directory;
-    if (!supported(path)) return Kind::Skip;
-    const auto& t = entry.ftLastWriteTime;
-    const std::uint64_t ticks = (std::uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
-    stamp.ms = std::int64_t(ticks / 10000) - 11644473600000LL;
-    stamp.bytes = (std::int64_t(entry.nFileSizeHigh) << 32) | entry.nFileSizeLow;
-#else
-    struct stat s{};
-    if (::lstat(path.c_str(), &s) != 0) return Kind::Failed;
-    if (S_ISDIR(s.st_mode)) return Kind::Directory;
-    if (!S_ISREG(s.st_mode) || !supported(path)) return Kind::Skip;
-#if defined(__APPLE__)
-    const auto t = s.st_mtimespec;
-#else
-    const auto t = s.st_mtim;
-#endif
-    stamp.ms = t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-    stamp.bytes = s.st_size;
-#endif
-    return Kind::Image;
-}
-
-std::string localDay(std::int64_t ms) {
-    const auto time = std::time_t(ms / 1000);
-    std::tm tm{};
-#ifdef _WIN32
-    if (localtime_s(&tm, &time)) return "0000-00-00";
-#else
-    if (!localtime_r(&time, &tm)) return "0000-00-00";
-#endif
-    char buf[16]{};
-    std::strftime(buf, sizeof buf, "%Y-%m-%d", &tm);
-    return buf;
-}
-
-struct Scan {
-    int id = 0, scanned = 0;
-    fs::path root;
-    std::vector<fs::path> dirs;
-    fs::directory_iterator current;
-    std::unordered_map<std::string, FileStamp> previous;
-    bool incomplete = false, first = true;
-    Subfolders mode = Subfolders::Include;
-};
-
-// Only inspect the first level to decide whether to prompt. The normal
-// scanner discovers all tree nodes in the same pass as their photos.
-struct Discovery {
-    std::vector<fs::path> dirs;
-    fs::path dir;
-    fs::directory_iterator current;
-    std::vector<std::string> found;
-    bool incomplete = false;
-    int checked = 0;
-    Clock::time_point progress = Clock::now();
-};
-
-// Keep directory monitoring bounded even when a user imports an entire disk.
-// Windows can watch the whole tree with a single kernel notification. Elsewhere
-// poll directory mtimes. Also use polling if the tree contains our own profile,
-// so a database commit never starts another pass.
-struct Watch {
-    std::vector<std::pair<fs::path, fs::file_time_type>> directories;
-#ifdef _WIN32
-    HANDLE changes = INVALID_HANDLE_VALUE;
-    ~Watch() { if (changes != INVALID_HANDLE_VALUE) FindCloseChangeNotification(changes); }
-    void start(const fs::path& root, const fs::path& profile, bool recursive) {
-        if (!contains(root, profile))
-            changes = FindFirstChangeNotificationW(root.c_str(), recursive,
-                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
-                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
-    }
-#endif
-    void add(const fs::path& path) {
-#ifdef _WIN32
-        if (changes != INVALID_HANDLE_VALUE) return;
-#endif
-        if (directories.size() >= 4096) return;
-        Error ec;
-        auto stamp = fs::last_write_time(path, ec);
-        if (!ec) directories.emplace_back(path, stamp);
-    }
-    bool changed() {
-#ifdef _WIN32
-        if (changes != INVALID_HANDLE_VALUE)
-            return WaitForSingleObject(changes, 0) != WAIT_TIMEOUT;
-#endif
-        for (const auto& pair : directories) {
-            Error ec;
-            if (fs::last_write_time(pair.first, ec) != pair.second || ec) return true;
-        }
-        return false;
-    }
 };
 
 // Compare runs of digits by value, even when the number is too long for an
@@ -281,6 +135,8 @@ struct Library::Worker {
     struct Snapshot {
         std::shared_ptr<const Photos> rows;
         std::shared_ptr<const Tree> tree;
+        std::unique_ptr<Favorites> favorites;
+        std::vector<bool> applyToggle; // One reply per click, in request order.
         std::vector<int> forgotten;
         std::deque<std::vector<std::string>> choices;
         std::string notice;
@@ -301,15 +157,22 @@ struct Library::Worker {
     std::deque<int> queued;
     std::deque<Discovery> discoveries;
     std::unordered_map<int, Watch> watches;
-    std::unique_ptr<Scan> scan;
-    Clock::time_point lastProgress{}, lastResults{};
+    std::optional<Scan> scan;
+    Clock::time_point lastProgress, lastResults;
     int completedPhotos = 0;
     std::shared_ptr<const Photos> visible;
+    struct Gallery {
+        int album;
+        Order order;
+        std::weak_ptr<const Photos> rows;
+    };
+    std::vector<Gallery> galleries;
+    std::unique_ptr<Favorites> refreshedFavorites;
     Request filter{Op::Filter, {}};
     bool paused = false, dirty = true, treeDirty = true;
     std::thread thread;
 
-    Worker(std::string path, std::function<void()> signal)
+    Worker(const std::string& path, std::function<void()> signal)
         : profile(fs::u8path(path)), wake(std::move(signal)), thread([this]{ run(); }) {}
     ~Worker() {
         {
@@ -319,9 +182,10 @@ struct Library::Worker {
         cv.notify_one();
         thread.join();
     }
-    void post(Request cmd) {
+    bool post(Request cmd) {
         {
             std::lock_guard lock(mutex);
+            if (stop) return false;
             if (cmd.op == Op::Filter) {
                 cmd.serial = ++requestedFilter;
                 if (!requests.empty() && requests.back().op == Op::Filter) requests.pop_back();
@@ -329,8 +193,10 @@ struct Library::Worker {
             requests.push_back(std::move(cmd));
         }
         cv.notify_one();
+        return true;
     }
-    void publish(std::string notice = {}, int added = 0, std::vector<std::string> choices = {}) {
+    void publish(std::string notice = {}, int added = 0, std::vector<std::string> choices = {},
+                 std::optional<bool> favoriteResult = {}) {
         if (treeDirty) rebuildTree();
         {
             std::lock_guard lock(mutex);
@@ -338,6 +204,12 @@ struct Library::Worker {
             pending->rows = visible;
             pending->serial = filter.serial;
             pending->tree = tree;
+            if (refreshedFavorites) {
+                // A rescan or removal already accounts for all earlier toggles.
+                pending->favorites = std::move(refreshedFavorites);
+                std::fill(pending->applyToggle.begin(), pending->applyToggle.end(), false);
+            }
+            if (favoriteResult.has_value()) pending->applyToggle.push_back(*favoriteResult);
             pending->forgotten.insert(pending->forgotten.end(), forgotten.begin(), forgotten.end());
             forgotten.clear();
             pending->busy = scan || !queued.empty() || !discoveries.empty();
@@ -382,6 +254,7 @@ struct Library::Worker {
                 bytes INTEGER NOT NULL, day TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS by_modified ON photos(modified DESC,path);
+            CREATE INDEX IF NOT EXISTS starred ON photos(id) WHERE favorite=1;
             CREATE TABLE IF NOT EXISTS album_photos(
                 album INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
                 photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
@@ -402,7 +275,8 @@ struct Library::Worker {
                            "(SELECT COUNT(*) FROM album_photos WHERE album=id AND hidden=0),"
                            "(SELECT COUNT(*) FROM album_photos WHERE album=id AND hidden=1) FROM albums ORDER BY id");
         while (list.next()) {
-            auto& f = registerFolder(int(list.number(0)), list.text(1), Subfolders(list.number(3)), int(list.number(4)));
+            auto& f = registerFolder(int(list.number(0)),
+                makeFolder(list.text(1), Subfolders(list.number(3)), int(list.number(4))));
             f.name = list.text(2);
             f.scope = int(list.number(5));
             f.collapsed = list.number(6) != 0;
@@ -410,40 +284,72 @@ struct Library::Worker {
             f.direct = int(list.number(8));
             f.hidden = int(list.number(9));
         }
+        readFavorites();
         reload();
         publish();
     }
+    // Include hidden photos. Only losing the final membership forgets a star.
+    void readFavorites() {
+        auto paths = std::make_unique<Favorites>();
+        Statement q(db, "SELECT path FROM photos WHERE favorite=1");
+        while (q.next()) paths->insert(q.text(0));
+        refreshedFavorites = std::move(paths);
+    }
+    void invalidateGalleries(bool refresh = true) {
+        galleries.clear();
+        if (refresh) dirty = true;
+    }
     void reload() {
         if (!dirty || filter.serial != requestedFilter) return;
+        const auto order = filter.order;
+        const bool gallery = !filter.flag && filter.value.empty();
+        // A tab can keep a previous album alive. Reuse its exact ordering
+        // until the index changes, without keeping any closed tabs in memory.
+        if (gallery) {
+            galleries.erase(std::remove_if(galleries.begin(), galleries.end(),
+                [](const Gallery& g){ return g.rows.expired(); }), galleries.end());
+            for (const auto& g : galleries) {
+                if (g.album != filter.id || g.order.key != order.key || g.order.ascending != order.ascending) continue;
+                if (auto rows = g.rows.lock()) {
+                    visible = std::move(rows);
+                    dirty = false;
+                    return;
+                }
+            }
+        }
         const auto active = folders.find(filter.id);
         const bool subtree = active != folders.end() && active->second.mode == Subfolders::Tree && active->second.aggregate();
         std::string sql;
         if (subtree) sql = branch;
-        sql += "SELECT path,day,modified,bytes,favorite,";
+        sql += "SELECT path,day,modified,bytes,";
         sql += filter.id ? "album" : "MIN(album)";
-        sql += " FROM photos p JOIN visible_members m ON m.photo=p.id WHERE ";
-        if (filter.id) sql += subtree ? "album IN (SELECT id FROM branch) AND " : "album=?1 AND ";
-        sql += "(?2=0 OR favorite=1) AND "
-            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0 "
-            "OR album IN (WITH RECURSIVE named(id) AS ("
-            "SELECT id FROM albums WHERE instr(lower(replace(name,'\\','/')),lower(?3))>0 "
-            "UNION SELECT a.id FROM albums a JOIN named ON a.parent=named.id) SELECT id FROM named)) ";
-        if (!filter.id) sql += "GROUP BY m.photo ";
-        const auto order = filter.order;
+        sql += " FROM photos p JOIN visible_members m ON m.photo=p.id WHERE 1 ";
+        if (filter.id) sql += subtree ? "AND album IN (SELECT id FROM branch) " : "AND album=?1 ";
+        if (filter.flag) sql += "AND favorite=1 ";
+        if (!filter.value.empty())
+            sql += "AND (instr(day,?2)>0 OR instr(lower(replace(path,'\\','/')),lower(?2))>0 "
+                "OR album IN (WITH RECURSIVE named(id) AS ("
+                "SELECT id FROM albums WHERE instr(lower(replace(name,'\\','/')),lower(?2))>0 "
+                "UNION SELECT a.id FROM albums a JOIN named ON a.parent=named.id) SELECT id FROM named)) ";
+        // Both keys identify the same photo. Let SQLite group via the smaller
+        // starred index in Favorites, or by membership in All Photos.
+        if (!filter.id) sql += filter.flag ? "GROUP BY p.id " : "GROUP BY m.photo ";
         if (order.key == SortKey::Modified)
             sql += order.ascending ? "ORDER BY modified ASC,path DESC" : "ORDER BY modified DESC,path";
         Statement q(db, sql.c_str());
-        q.bind(1, filter.id);
-        q.bind(2, filter.flag);
-        q.bind(3, filter.value);
+        if (filter.id) q.bind(1, filter.id);
+        if (!filter.value.empty()) q.bind(2, filter.value);
         auto rows = std::make_shared<Photos>();
-        if (visible) rows->reserve(visible->size());
+        if (gallery) {
+            if (active != folders.end()) rows->reserve(subtree ? active->second.total : active->second.direct);
+            else if (visible) rows->reserve(visible->size());
+        }
         while (q.next()) {
             if (filter.serial != requestedFilter) return;
             auto path = q.text(0);
             auto name = path.substr(path.find_last_of("/\\") + 1);
             rows->push_back({std::move(path), std::move(name), q.text(1), q.number(2),
-                std::uint64_t(q.number(3)), q.number(4) != 0, int(q.number(5))});
+                std::uint64_t(q.number(3)), int(q.number(4))});
         }
         if (order.key == SortKey::Name) {
             std::sort(rows->begin(), rows->end(), nameLess<Photo>);
@@ -451,6 +357,7 @@ struct Library::Worker {
         }
         if (filter.serial != requestedFilter) return;
         visible = std::move(rows);
+        if (gallery) galleries.push_back({filter.id, order, visible});
         dirty = false;
     }
     void schedule(int id) {
@@ -460,26 +367,30 @@ struct Library::Worker {
     static constexpr auto branch =
         "WITH RECURSIVE branch(id) AS (SELECT ?1 UNION ALL SELECT a.id FROM albums a JOIN branch b ON a.parent=b.id) ";
 
-    std::string defaultName(const std::string& path, int parent) const {
-        auto leaf = Folder{0,path}.folderName();
-        if (parent && folders.at(parent).parent) return folders.at(parent).defaultName + "-" + leaf;
-        return leaf;
-    }
-    Folder& registerFolder(int id, const std::string& path, Subfolders mode, int parent) {
-        auto& f = folders[id];
-        f.id = id;
-        f.path = path;
-        f.name = f.defaultName = defaultName(path, parent);
+    Folder makeFolder(std::string path, Subfolders mode, int parent) const {
+        Folder f;
+        f.path = std::move(path);
         f.mode = mode;
         f.parent = parent;
-        f.source = parent ? folders.at(parent).source : id;
-        directories[f.source].emplace(fs::u8path(path), id);
-        if (!parent) {
-            roots.emplace(fs::u8path(path), id);
+        f.defaultName = f.folderName();
+        if (parent) {
+            const auto& p = folders.at(parent);
+            f.source = p.source;
+            if (p.parent) f.defaultName = p.defaultName + "-" + f.defaultName;
+        }
+        return f;
+    }
+    Folder& registerFolder(int id, Folder f) {
+        f.id = id;
+        auto path = fs::u8path(f.path);
+        if (!f.parent) {
+            f.source = id;
+            roots.emplace(path, id);
             queued.push_back(id);
         }
+        directories[f.source].emplace(std::move(path), id);
         treeDirty = true;
-        return f;
+        return folders.emplace(id, std::move(f)).first->second;
     }
     void rebuildTree() {
         auto result = std::make_shared<Tree>();
@@ -541,28 +452,26 @@ struct Library::Worker {
         tree = std::move(result);
         treeDirty = false;
     }
+    template<class Value>
+    void updateAlbum(const char* sql, int id, const Value& value) {
+        Statement(db, sql).run(value, id);
+        treeDirty = true;
+    }
     void setAlbumName(int id, const std::string& name) {
         auto& f = folders.at(id);
         const auto& display = name.empty() ? f.defaultName : name;
         if (f.name == display) return;
-        Statement q(db, "UPDATE albums SET name=? WHERE id=?");
-        q.bind(1, display);
-        q.bind(2, id);
-        q.next();
+        updateAlbum("UPDATE albums SET name=? WHERE id=?", id, display);
         f.name = display;
-        treeDirty = true;
         if (!filter.value.empty()) dirty = true;
     }
-    int insertAlbum(const std::string& path, Subfolders mode, int parent = 0) {
+    int insertAlbum(std::string path, Subfolders mode, int parent = 0) {
+        auto f = makeFolder(std::move(path), mode, parent);
+        f.name = f.defaultName;
         Statement q(db, "INSERT INTO albums(path,name,mode,source,parent) VALUES(?,?,?,NULLIF(?,0),NULLIF(?,0))");
-        q.bind(1, path);
-        q.bind(2, defaultName(path,parent));
-        q.bind(3, int(mode));
-        q.bind(4, parent ? folders.at(parent).source : 0);
-        q.bind(5, parent);
-        q.next();
+        q.run(f.path, f.name, int(mode), f.source, parent);
         const int id = int(sqlite3_last_insert_rowid(db));
-        registerFolder(id, path, mode, parent);
+        registerFolder(id, std::move(f));
         return id;
     }
     // Called only when a photo is found. Retain intermediate folders, but
@@ -587,23 +496,18 @@ struct Library::Worker {
     void setScope(Folder& f, bool include) {
         const int id = f.id;
         if (f.mode == Subfolders::Tree) {
-            Statement q(db, "UPDATE albums SET scope=? WHERE id=?");
-            q.bind(1, include);
-            q.bind(2, id);
-            q.next();
+            // An explicit choice must still replace the automatic (-1) default.
+            if (f.scope == int(include)) return;
+            updateAlbum("UPDATE albums SET scope=? WHERE id=?", id, include);
+            if (f.aggregate() != include) invalidateGalleries(filter.id == id);
             f.scope = include;
-            treeDirty = true;
-            if (filter.id == id) dirty = true;
             return;
         }
         if (include == f.aggregate()) return;
         stopScan(id);
         exec("BEGIN IMMEDIATE");
         const auto mode = include ? Subfolders::Include : Subfolders::Ignore;
-        Statement scope(db, "UPDATE albums SET mode=? WHERE id=?");
-        scope.bind(1, int(mode));
-        scope.bind(2, id);
-        scope.next();
+        updateAlbum("UPDATE albums SET mode=? WHERE id=?", id, int(mode));
         f.mode = mode;
         if (include) {
             linkExisting(id);
@@ -616,33 +520,22 @@ struct Library::Worker {
             Statement hide(db, "UPDATE album_photos SET hidden=1 WHERE album=? AND photo IN "
                                "(SELECT p.id FROM photos p JOIN album_photos m ON m.photo=p.id "
                                "WHERE m.album=?1 AND instr(substr(p.path,length(?2)+1),?3)>0)");
-            hide.bind(1, id);
-            hide.bind(2, prefix);
-            hide.bind(3, sep);
-            hide.next();
-            f.hidden = sqlite3_changes(db);
+            f.hidden = hide.run(id, prefix, sep);
             f.direct -= f.hidden;
         }
         exec("COMMIT");
-        dirty = treeDirty = true;
+        invalidateGalleries();
         schedule(id);
     }
     void collapse(int id, bool value) {
         auto& f = folders.at(id);
-        if (f.parent || f.mode != Subfolders::Tree) return;
-        Statement q(db, "UPDATE albums SET collapsed=? WHERE id=?");
-        q.bind(1, value);
-        q.bind(2, id);
-        q.next();
+        if (f.parent || f.mode != Subfolders::Tree || f.collapsed == value) return;
+        updateAlbum("UPDATE albums SET collapsed=? WHERE id=?", id, value);
         f.collapsed = value;
-        treeDirty = true;
     }
     void exclude(Folder& f, bool value) {
         if (!f.parent || f.excluded == value) return;
-        Statement q(db, "UPDATE albums SET excluded=? WHERE id=?");
-        q.bind(1, value);
-        q.bind(2, f.id);
-        q.next();
+        updateAlbum("UPDATE albums SET excluded=? WHERE id=?", f.id, value);
         f.excluded = value;
         if (value && filter.id && folders.at(filter.id).source == f.source &&
             contains(fs::u8path(f.path), fs::u8path(folders.at(filter.id).path)))
@@ -652,16 +545,15 @@ struct Library::Worker {
             stopScan(f.source);
             schedule(f.source);
         }
-        dirty = treeDirty = true;
+        invalidateGalleries();
     }
     void remove(int id) {
         if (folders.at(id).parent) return;
         stopScan(id);
         queued.erase(std::remove(queued.begin(), queued.end(), id), queued.end());
         // A cascade drops only links from this source, including its exclusions.
-        Statement q(db, "DELETE FROM albums WHERE id=?");
-        q.bind(1, id);
-        q.next();
+        Statement(db, "DELETE FROM albums WHERE id=?").run(id);
+        readFavorites();
         roots.erase(fs::u8path(folders.at(id).path));
         for (const auto& [path, album] : directories.at(id)) {
             if (filter.id == album) filter.id = 0;
@@ -669,7 +561,8 @@ struct Library::Worker {
             folders.erase(album);
         }
         directories.erase(id);
-        dirty = treeDirty = true;
+        treeDirty = true;
+        invalidateGalleries();
     }
     fs::path checkedRoot(const std::string& path) {
         Error ec;
@@ -701,6 +594,7 @@ struct Library::Worker {
         const auto dotDir = std::string(1,sep)+".";
         std::string previousDir;
         int owner = id;
+        bool linked = false;
         while (files.next()) {
             auto file = files.text(1);
             const auto last = file.rfind(sep);
@@ -712,12 +606,12 @@ struct Library::Worker {
                     owner = ensureNode(id,fs::u8path(previousDir));
                 }
             } else owner = id;
-            link.bind(1, owner);
-            link.bind(2, files.number(0));
-            link.next();
-            folders.at(owner).direct += sqlite3_changes(db);
-            dirty = true;
+            if (link.run(owner, files.number(0))) {
+                ++folders.at(owner).direct;
+                linked = true;
+            }
         }
+        if (linked) invalidateGalleries();
     }
     void add(const std::string& path, Subfolders mode) {
         auto root = checkedRoot(path);
@@ -814,7 +708,7 @@ struct Library::Worker {
             break;
         case Op::Refresh:
             if (cmd.id) schedule(folders.at(cmd.id).source);
-            else for (const auto& [id, f] : folders) if (!f.parent) schedule(id);
+            else for (const auto& root : roots) schedule(root.second);
             break;
         case Op::Pause:
             paused = cmd.flag;
@@ -822,11 +716,12 @@ struct Library::Worker {
         case Op::Favorite: {
             Statement q(db, "UPDATE photos SET favorite=1-favorite WHERE path=? AND "
                             "EXISTS(SELECT 1 FROM visible_members WHERE photo=photos.id)");
-            q.bind(1, cmd.value);
-            q.next();
-            if (!sqlite3_changes(db)) return publish("请先将图片所在的文件夹添加到相册。");
-            dirty = true;
-            break;
+            const bool changed = q.run(cmd.value) != 0;
+            if (changed && filter.flag) {
+                dirty = true;
+                reload();
+            }
+            return publish(changed ? "" : "请先将图片所在的文件夹添加到相册。", 0, {}, changed);
         }
         case Op::Filter:
             filter = std::move(cmd);
@@ -840,18 +735,10 @@ struct Library::Worker {
         return !filter.id || folders.at(filter.id).source == source;
     }
     void begin() {
-        scan = std::make_unique<Scan>();
-        auto& s = *scan;
-        s.id = queued.front();
+        auto& s = scan.emplace(folders.at(queued.front()));
         queued.pop_front();
-        const auto& folder = folders.at(s.id);
-        s.root = fs::u8path(folder.path);
-        s.mode = folder.mode;
-        s.dirs.push_back(s.root);
         watches.erase(s.id);
-#ifdef _WIN32
         watches[s.id].start(s.root, profile, s.mode != Subfolders::Ignore);
-#endif
         Statement q(db, "SELECT path,modified,bytes,album FROM visible_members m JOIN photos p ON p.id=m.photo "
                         "WHERE album=?1 OR album IN (SELECT id FROM albums WHERE source=?1)");
         q.bind(1, s.id);
@@ -886,10 +773,7 @@ struct Library::Worker {
             Statement del(db, "DELETE FROM album_photos WHERE album=? AND photo=(SELECT id FROM photos WHERE path=?)");
             for (const auto& old : s.previous) {
                 auto& owner = folders.at(old.second.owner);
-                del.bind(1, owner.id);
-                del.bind(2, old.first);
-                del.next();
-                --owner.direct;
+                owner.direct -= del.run(owner.id, old.first);
             }
             if (s.mode == Subfolders::Tree) {
                 // Prune empty branches bottom up. Keep excluded nodes and
@@ -905,16 +789,16 @@ struct Library::Worker {
                 Statement prune(db, "DELETE FROM albums WHERE id=?");
                 for (int id : empty) {
                     if (filter.id == id) filter.id = s.id;
-                    prune.bind(1, id);
-                    prune.next();
+                    prune.run(id);
                     forgotten.push_back(id);
                     directories.at(s.id).erase(fs::u8path(folders.at(id).path));
                     folders.erase(id);
                 }
             }
             exec("COMMIT");
+            readFavorites();
             treeDirty = true;
-            if (viewing(s.id)) dirty = true;
+            invalidateGalleries(viewing(s.id));
         }
         const bool incomplete = s.incomplete && online;
         const bool force = queued.empty() || incomplete || (filter.id && viewing(s.id));
@@ -926,45 +810,11 @@ struct Library::Worker {
     void tick() {
         if (!scan) begin();
         auto& s = *scan;
-        const auto start = Clock::now();
-        std::vector<std::pair<std::string, FileStamp>> changes;
-        for (int n = 0; n < (s.first ? 96 : 1024) && Clock::now()-start < 30ms; ++n) {
-            Error ec;
-            if (s.current == fs::directory_iterator{}) {
-                if (s.dirs.empty()) break;
-                auto dir = std::move(s.dirs.back());
-                s.dirs.pop_back();
-                watches[s.id].add(dir);
-                s.current = fs::directory_iterator(dir, ec);
-                if (ec) s.incomplete = true;
-                continue;
-            }
-            auto path = s.current->path();
-            s.current.increment(ec);
-            if (ec) s.incomplete = true;
-            FileStamp file{};
-            switch (classify(path, file)) {
-            case Kind::Failed: s.incomplete = true; break;
-            case Kind::Skip: break;
-            case Kind::Directory: {
-                if (s.mode == Subfolders::Ignore || contains(profile, path)) break;
-                const auto& nodes = directories.at(s.id);
-                if (auto it = nodes.find(path); it != nodes.end() && folders.at(it->second).excluded) break;
-                s.dirs.push_back(std::move(path));
-                break;
-            }
-            case Kind::Image: {
-                ++s.scanned;
-                auto key = path.u8string();
-                auto it = s.previous.find(key);
-                if (it != s.previous.end()) file.owner = it->second.owner;
-                if (it == s.previous.end() || it->second.ms != file.ms || it->second.bytes != file.bytes)
-                    changes.emplace_back(std::move(key), file);
-                if (it != s.previous.end()) s.previous.erase(it);
-                break;
-            }
-            }
-        }
+        const auto& nodes = directories.at(s.id);
+        const auto changes = s.next(profile, watches.at(s.id), [&](const fs::path& path) {
+            const auto it = nodes.find(path);
+            return it != nodes.end() && folders.at(it->second).excluded;
+        });
         if (!changes.empty()) {
             exec("BEGIN IMMEDIATE");
             Statement upsert(db, "INSERT INTO photos(path,modified,bytes,day) VALUES(?,?,?,?) "
@@ -972,43 +822,33 @@ struct Library::Worker {
             Statement link(db, "INSERT OR IGNORE INTO album_photos(album,photo) SELECT ?,id FROM photos WHERE path=?");
             std::string_view previousDir;
             int currentOwner = s.id;
-            for (const auto& pair : changes) {
-                upsert.bind(1, pair.first);
-                upsert.bind(2, pair.second.ms);
-                upsert.bind(3, pair.second.bytes);
-                upsert.bind(4, localDay(pair.second.ms));
-                upsert.next();
-                if (!pair.second.owner) {
-                    if (s.mode == Subfolders::Tree) {
-                        // Paths in this batch are stable and files from a
-                        // directory arrive together, so resolve its id once.
-                        const std::string_view file = pair.first;
-                        const auto dir = file.substr(0, file.rfind(char(fs::path::preferred_separator))+1);
-                        if (dir != previousDir) {
-                            currentOwner = ensureNode(s.id, fs::u8path(pair.first).parent_path());
-                            previousDir = dir;
-                        }
+            for (const auto& [path, stamp] : changes) {
+                upsert.run(path, stamp.ms, stamp.bytes, localDay(stamp.ms));
+                if (stamp.owner) continue;
+                if (s.mode == Subfolders::Tree) {
+                    // Consecutive files from one directory share their album.
+                    const std::string_view file = path;
+                    const auto dir = file.substr(0, file.rfind(char(fs::path::preferred_separator))+1);
+                    if (dir != previousDir) {
+                        currentOwner = ensureNode(s.id, fs::u8path(path).parent_path());
+                        previousDir = dir;
                     }
-                    link.bind(1, currentOwner);
-                    link.bind(2, pair.first);
-                    link.next();
-                    folders.at(currentOwner).direct += sqlite3_changes(db);
-                    treeDirty = true;
                 }
+                folders.at(currentOwner).direct += link.run(currentOwner, path);
+                treeDirty = true;
             }
             exec("COMMIT");
-            dirty = true; // A shared photo may also be visible in another album.
+            invalidateGalleries(); // A shared photo may also be visible in another album.
         }
-        if (s.dirs.empty() && s.current == fs::directory_iterator{}) return finish();
-        s.first = false;
+        if (s.finished()) return finish();
         scanProgress(false);
     }
     void monitor() {
-        for (const auto& [id, f] : folders) {
-            if (f.parent) continue;
+        for (const auto& [path, id] : roots) {
+            const bool offline = folders.at(id).offline;
             Error ec;
-            if (fs::is_directory(fs::u8path(f.path), ec) == f.offline ||
-                (!f.offline && watches[f.id].changed())) schedule(f.id);
+            if (fs::is_directory(path, ec) == offline || (!offline && watches[id].changed()))
+                schedule(id);
         }
     }
     void run() {
@@ -1034,6 +874,11 @@ struct Library::Worker {
                 else if (!paused && (scan || !queued.empty())) tick();
             }
         } catch (const std::exception& error) {
+            {
+                std::lock_guard lock(mutex);
+                stop = true;
+                requests.clear();
+            }
             scan.reset();
             queued.clear();
             discoveries.clear();
@@ -1048,23 +893,37 @@ struct Library::Worker {
     }
 };
 
-Library::Library(std::string profile, std::function<void()> wake)
-    : worker_(std::make_unique<Worker>(std::move(profile), std::move(wake))) {}
+Library::Library(const std::string& profile, std::function<void()> wake)
+    : worker_(std::make_unique<Worker>(profile, std::move(wake))) {}
 Library::~Library() = default;
 
 bool Library::poll() {
     std::unique_ptr<Worker::Snapshot> update;
+    bool stopped;
     {
         std::lock_guard lock(worker_->mutex);
         update.swap(worker_->pending);
+        stopped = worker_->stop;
     }
     if (!update) return false;
     ready = true;
-    if (update->rows && visible_ != update->rows && update->serial == worker_->requestedFilter) {
+    if (update->rows && update->serial == worker_->requestedFilter &&
+        (visible_ != update->rows || appliedFilter_ != update->serial)) {
+        appliedFilter_ = update->serial;
         visible_ = std::move(update->rows);
         ++revision;
     }
     tree_ = std::move(update->tree);
+    // Acknowledgements arrive in request order even if several wakeups merged.
+    if (update->favorites) favorites_ = std::move(*update->favorites);
+    for (bool apply : update->applyToggle) {
+        if (apply) {
+            auto& path = pendingFavorites_.front();
+            if (!favorites_.erase(path)) favorites_.insert(std::move(path));
+        }
+        pendingFavorites_.pop_front();
+    }
+    if (stopped) pendingFavorites_.clear();
     forgotten = std::move(update->forgotten);
     for (auto& batch : update->choices) choices.push_back(std::move(batch));
     message = std::move(update->notice);
@@ -1123,7 +982,14 @@ void Library::setAlbumName(int id, std::string name) {
 void Library::remove(int id) { if (id > 0) worker_->post({Op::Remove, {}, id}); }
 void Library::refresh(int id) { worker_->post({Op::Refresh, {}, id}); }
 void Library::pause(bool hold) { worker_->post({Op::Pause, {}, 0, hold}); }
-void Library::favorite(std::string path) { worker_->post({Op::Favorite, std::move(path)}); }
+bool Library::isFavorite(const std::string& path) const {
+    bool starred = favorites_.count(path) != 0;
+    for (const auto& pending : pendingFavorites_) if (pending == path) starred = !starred;
+    return starred;
+}
+void Library::favorite(const std::string& path) {
+    if (worker_->post({Op::Favorite, path})) pendingFavorites_.push_back(path);
+}
 void Library::filter(int root, bool favorites, std::string query, Order order) {
     trim(query);
     std::replace(query.begin(), query.end(), '\\', '/');

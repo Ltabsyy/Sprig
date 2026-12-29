@@ -84,10 +84,10 @@ void Sprig::viewer(Ui& u){
     float percent=100*tab().zoom*fit*dpi;
     char percentLabel[32];
     std::snprintf(percentLabel,sizeof percentLabel,percent<10?"%.2f%%":"%.0f%%",percent);
-    button(u,"less.zoom","minus","",x,y,key,34,[this]{zoom(1/1.18f);});
-    button(u,"actual","",percentLabel,x+key,y,percentWidth,34,[this]{tab().reset();tab().zoom=1/(fit*dpi);});
+    button(u,"less.zoom","minus","",x,y,key,34,[this]{zoom(1/Tab::zoomStep);});
+    button(u,"actual","",percentLabel,x+key,y,percentWidth,34,[this]{actualPixels();});
     hint(u,"actual","实际像素  1");
-    button(u,"more.zoom","plus","",zoomEnd-key,y,key,34,[this]{zoom(1.18f);});
+    button(u,"more.zoom","plus","",zoomEnd-key,y,key,34,[this]{zoom(Tab::zoomStep);});
     box(u,"v.rule",zoomEnd+(tight?6:10),y+7,1,20,theme.line);
     if(!editing){
         button(u,"rotate","rotate","",fitX-step,y,key,34,[this]{rotate(1);});
@@ -265,7 +265,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             auto [x,y]=cursorPosition();
             zoom(std::pow(1.14f,std::clamp(wheel(e,60)/60,-4.f,4.f)),x-rail-w/2,y-top-h/2);
         })
-        .onFileDrop([this](auto& e,auto&){drop(e);})
+        .onFileDrop(dropHandler())
         .onGesture([this](auto& e){frame.pointerActivity();if(e.scale>0) zoom(float(e.scale));})
         .onPress([=](auto& e,auto&){
             frame.pointerActivity();
@@ -289,7 +289,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             frame.pointerActivity();
             if(!editing || tool==Tool::Move || e.button==eui::PointerButton::Middle){
                 tab().dx+=float(e.deltaX)/dpi;tab().dy+=float(e.deltaY)/dpi;
-                tab().previewUntil=now()+.12;
+                tab().preview();
                 return;
             }
             auto [x,y]=point(e.x,e.y);

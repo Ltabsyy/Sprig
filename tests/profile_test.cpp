@@ -40,6 +40,9 @@ int main(){
     Preferences opts;
     assert(!opts.load(expected) && opts.railWidth==240);
     assert(!opts.showNames && !opts.grouped && !opts.timeline);
+    assert(opts.tile==198);
+    opts.setTile(500);
+    assert(opts.tile==384);
     opts.collapsed=true;
     opts.railWidth=306;
     opts.showNames=opts.grouped=opts.timeline=opts.dark=true;
@@ -67,8 +70,9 @@ int main(){
     assert(restored.position(17,false).index==-1);
     restored.order={SortKey::Name,true};
     assert(restored.position(17,false).index==-1 && restored.position(0,true).index==11);
-    write(expected/"settings.ini","88 0 1 1 500\n1 1 1 1\n");
+    write(expected/"settings.ini","-1 0 1 1 500\n1 1 1 1\n");
     assert(restored.load(expected) && restored.position(0,false).index==-1 && restored.dark && restored.railWidth==340);
+    assert(restored.tile==32);
     write(expected/"settings.ini","88 0 1 1 42\n1 1 1 1\n0 3 13 12 1.5\n0 3 20");
     assert(restored.load(expected) && restored.position(0,false).index==-1 && restored.railWidth==196);
     write(expected/"settings.ini","99 1 0 0 250\n0 1");

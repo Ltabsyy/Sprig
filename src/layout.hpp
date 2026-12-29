@@ -48,7 +48,19 @@ struct Layout {
     std::vector<Row> rows;
     std::vector<Day> days;
     std::vector<Tick> ticks;
-    float height = 0;
+    float height = 0, trackHeight = 0;
+
+    // A continuous grid without a timeline only needs dates when the user
+    // opens the calendar. Keep the index until the next layout rebuild.
+    const std::vector<Day>& dateIndex(const std::vector<Photo>& photos) {
+        if (!chronological || !days.empty()) return days;
+        for (int i = 0; i < int(photos.size()); ++i) {
+            if (days.empty() || days.back().day != photos[i].day)
+                days.push_back({photos[i].day, i, 0});
+            ++days.back().count;
+        }
+        return days;
+    }
 
     void build(const std::vector<Photo>& photos, GridSize size, bool groupDates,
                float viewportHeight, bool captions = false, bool byDate = true,
@@ -65,11 +77,8 @@ struct Layout {
         chronological = byDate;
         grouped = byDate && groupDates;
         const int total = int(photos.size());
-        for (int i = 0; byDate && i < total; ++i) {
-            if (days.empty() || days.back().day != photos[i].day)
-                days.push_back({photos[i].day, i, 0});
-            ++days.back().count;
-        }
+        trackHeight = byDate ? (timelineHeight < 0 ? viewportHeight : timelineHeight) : 0;
+        if (grouped || trackHeight > 0) dateIndex(photos);
         auto appendRows = [&](int first, int count) {
             while (count > 0) {
                 const int n = std::min(columns, count);
@@ -93,8 +102,7 @@ struct Layout {
         } else {
             appendRows(0, total);
         }
-        const float track = timelineHeight < 0 ? viewportHeight : timelineHeight;
-        if (byDate && track > 0 && total) makeTicks(track, total);
+        if (trackHeight > 0 && total) makeTicks(total);
     }
 
     int rowAt(float scrollY) const {
@@ -204,7 +212,7 @@ private:
         }
     }
 
-    void makeTicks(float extent, int total) {
+    void makeTicks(int total) {
         // Years take precedence over months, then individual days. Positions
         // use image rank rather than calendar duration or group geometry.
         auto unpad = [](std::string_view s) {
@@ -220,7 +228,7 @@ private:
                 const bool month = date.substr(0, 7) != last.substr(0, 7);
                 last = date;
                 if (tier != (year ? 0 : month ? 1 : 2)) continue;
-                const float y = float(double(extent) * group.first / total);
+                const float y = float(double(trackHeight) * group.first / total);
                 const auto next = std::lower_bound(ticks.begin(), ticks.end(), y,
                     [](const Tick& tick, float value){ return tick.y < value; });
                 if ((next != ticks.end() && next->y - y < 32) ||

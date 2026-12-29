@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace sprig {
@@ -15,7 +16,6 @@ struct Photo {
     std::string path, name, day; // UTF-8, native separators, local YYYY-MM-DD
     std::int64_t modified = 0;  // Unix milliseconds
     std::uint64_t bytes = 0;
-    bool favorite = false;
     int root = 0;
 
     // Stable across runs without copying file names into the settings file.
@@ -48,7 +48,7 @@ struct Folder {
 // from the worker. poll() applies the newest snapshot and returns true on change.
 class Library {
 public:
-    explicit Library(std::string profile, std::function<void()> wake = {});
+    explicit Library(const std::string& profile, std::function<void()> wake = {});
     ~Library();
     bool poll();
     // Inspect a batch on the index thread. Leaf folders are added directly.
@@ -63,7 +63,9 @@ public:
     void remove(int id); // index only
     void refresh(int id = 0);
     void pause(bool hold);
-    void favorite(std::string path); // toggle
+    // Membership is shared by the grid and every open navigation snapshot.
+    bool isFavorite(const std::string& path) const;
+    void favorite(const std::string& path);
     void filter(int root, bool favorites, std::string query, Order order = {});
 
     const std::vector<Photo>& photos() const { return *visible_; }
@@ -80,10 +82,14 @@ public:
     std::string message; // notification for this poll only
     int added = 0;       // added or already indexed root ID for this poll only
     std::vector<int> forgotten; // drop scroll positions only for deleted nodes
-    std::uint64_t revision = 0; // changes only when photos() changes
+    std::uint64_t revision = 0; // new rows or completion of a requested filter
 
 private:
+    using Favorites = std::unordered_set<std::string>;
+    Favorites favorites_;
+    std::deque<std::string> pendingFavorites_;
     using Photos = std::vector<Photo>;
+    std::uint64_t appliedFilter_ = 0;
     std::shared_ptr<const Photos> visible_ = std::make_shared<Photos>();
     struct Tree {
         std::vector<Folder> albums, exclusions;

@@ -76,25 +76,14 @@ bool Editor::commit(Bitmap next) {
     return true;
 }
 
-bool Editor::undo() {
-    if (!canUndo()) return false;
+bool Editor::restore(std::deque<Bitmap>& from, std::deque<Bitmap>& to) {
+    if (from.empty()) return false;
     endStroke();
     try {
-        future_.push_back(std::move(current_));
+        to.push_back(std::move(current_));
     } catch (const std::bad_alloc&) { return false; }
-    current_ = std::move(past_.back());
-    past_.pop_back();
-    return true;
-}
-
-bool Editor::redo() {
-    if (!canRedo()) return false;
-    endStroke();
-    try {
-        past_.push_back(std::move(current_));
-    } catch (const std::bad_alloc&) { return false; }
-    current_ = std::move(future_.back());
-    future_.pop_back();
+    current_ = std::move(from.back());
+    from.pop_back();
     return true;
 }
 

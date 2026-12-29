@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
-project(Sprig VERSION 0.9.2 LANGUAGES C CXX)
+project(Sprig VERSION 0.9.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -28,7 +28,7 @@ if(EXISTS "${EUI_SOURCE}/CMakeLists.txt")
 else()
     include(FetchContent)
     FetchContent_Declare(eui_src GIT_REPOSITORY https://github.com/sudoevolve/EUI-NEO.git
-        GIT_TAG 6a7e90c1f4f8b29a91937df37f8f23243cb8f581 GIT_SUBMODULES "")
+        GIT_TAG 153c4d4d7ed6d98bbaf905de41cbd3a0a118bb37 GIT_SUBMODULES "")
     FetchContent_MakeAvailable(eui_src)
     set(EUI_SOURCE "${eui_src_SOURCE_DIR}")
 endif()

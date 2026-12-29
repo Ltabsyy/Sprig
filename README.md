@@ -1,4 +1,4 @@
-# 枝头 Sprig 0.9.2
+# 枝头 Sprig 0.9.3
 
 枝头是一款用 C++17 和 [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 编写的本地相册。Windows x64 版只需一个可执行文件，双击 `Sprig.exe` 即可运行。程序使用系统字体、图形驱动、系统图片解码器和 SQLite，无需安装额外运行库。建议使用支持 OpenGL 3.3 的 Windows 10/11。
 
@@ -89,13 +89,13 @@ Windows 推荐安装 Visual Studio 的 C++ 桌面开发工作负载、Windows 10
 .\tools\package.ps1
 ```
 
-脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.9.2/`。打包脚本生成 Windows x64 发行包和离线源码包。
+脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.9.3/`。打包脚本生成 Windows x64 发行包和离线源码包。
 
 如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片，检查窗口布局、相册管理、浏览位置、4K 预览、缩略画廊、全屏切换和编辑操作。
 
 修改 `assets/sprig.svg` 后，可构建可选目标 `sprig_icon`，再运行生成的 `sprig_icon.exe assets/sprig.ico`，从同一份矢量图重新生成 Windows 多尺寸图标。
 
-EUI-NEO 固定到 [v0.6.8 的提交 6a7e90c](https://github.com/sudoevolve/EUI-NEO/tree/6a7e90c1f4f8b29a91937df37f8f23243cb8f581)。若未初始化子模块，CMake 会从上游拉取固定版本，也可设置 `-DEUI_SOURCE=本地源码目录`。打包脚本需要 `third_party/EUI-NEO` 下有完整的构建依赖。程序不分发框架演示素材、示例应用或字体。
+EUI-NEO 固定到 [v0.6.9 的提交 153c4d4](https://github.com/sudoevolve/EUI-NEO/tree/153c4d4d7ed6d98bbaf905de41cbd3a0a118bb37)。若未初始化子模块，CMake 会从上游拉取固定版本，也可设置 `-DEUI_SOURCE=本地源码目录`。打包脚本需要 `third_party/EUI-NEO` 下有完整的构建依赖。程序不分发框架演示素材、示例应用或字体。
 
 ### 跨平台边界
 
@@ -115,8 +115,8 @@ cmake --install build --prefix dist
 ### 运行参数
 
 ```powershell
-.\dist\Sprig-0.9.2\Sprig.exe --folder .\tests\fixtures
-.\dist\Sprig-0.9.2\Sprig.exe --properties .\tests\fixtures\exif.jpg
+.\dist\Sprig-0.9.3\Sprig.exe --folder .\tests\fixtures
+.\dist\Sprig-0.9.3\Sprig.exe --properties .\tests\fixtures\exif.jpg
 ```
 
 可直接传多个图片文件。`--folder` 和拖入文件夹时一样会询问如何处理子文件夹。可选 `--continuous`、`--edit` 和 `--snapshot 新文件.png` 分别用于连续排列、进入图片编辑和窗口截图后退出。自动截图模式下，新目录按“合并为一个相册”收录，跳过交互弹窗。截图和照片副本均拒绝覆盖已有文件。

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
-project(Sprig VERSION 0.9.5 LANGUAGES C CXX)
+project(Sprig VERSION 0.9.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -60,7 +60,7 @@ add_executable(sprig_icon EXCLUDE_FROM_ALL tools/make_icon.cpp)
 target_link_libraries(sprig_icon PRIVATE sprig_core png_static)
 target_include_directories(sprig_icon PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # The window probe uses the production UI. Only main.cpp contains test hooks.
-set(SPRIG_UI_SOURCES src/platform.cpp src/frame.cpp src/images.cpp src/sampler.cpp
+set(SPRIG_UI_SOURCES src/platform.cpp src/hidden.cpp src/frame.cpp src/images.cpp src/sampler.cpp
     src/ui.cpp src/sidebar_tree.cpp src/album_menu.cpp src/album_navigation.cpp src/album.cpp src/viewer.cpp src/edit_ui.cpp)
 add_library(sprig_ui OBJECT ${SPRIG_UI_SOURCES})
 target_include_directories(sprig_ui PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated" assets)
@@ -107,7 +107,7 @@ if(BUILD_TESTING)
         target_link_libraries(portable_test PRIVATE sprig_pixels Threads::Threads eui::neo png_static)
         add_test(NAME portable_codec COMMAND portable_test "${SPRIG_FIXTURE}")
     endif()
-    option(SPRIG_WINDOW_TEST "Also build a separate interactive GPU integration test" OFF)
+    option(SPRIG_WINDOW_TEST "Build and run the GPU integration test in a hidden window" OFF)
     if(SPRIG_WINDOW_TEST)
         sprig_add_app(window_test tests/window_test.cpp)
         target_compile_definitions(window_test PRIVATE SPRIG_WINDOW_TEST)

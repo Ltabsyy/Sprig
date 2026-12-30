@@ -3,12 +3,14 @@
 #include "formats.hpp"
 #include "platform.hpp"
 #include <GLFW/glfw3.h>
+#include <cstdio>
 
 int eui_app_run();
 namespace {
 std::unique_ptr<sprig::Sprig> album;
 sprig::Options opts;
 #ifdef SPRIG_WINDOW_TEST
+bool interactive=false;
 int result=1; // An interrupted window probe must not report success.
 #else
 int result=0;
@@ -34,9 +36,9 @@ void compose(eui::Ui& ui,const eui::Screen& screen){
     }
     album->compose(ui,screen);
 #ifdef SPRIG_WINDOW_TEST
-    extern int probe(sprig::Sprig&,eui::Ui&);
+    extern int probe(sprig::Sprig&,eui::Ui&,bool interactive);
     static int progress=0;
-    if(!progress) progress=probe(*album,ui);
+    if(!progress) progress=probe(*album,ui,interactive);
     if(progress){result=progress<0?-progress:0; sprig::quit();}
     else ui.rect("test.clock").size(1,1).color(sprig::clear).onFrame([](float){}).build();
 #endif
@@ -57,6 +59,9 @@ int main(int argc,char** argv){
     auto args=sprig::arguments(argc,argv);
     for(size_t i=0;i<args.size();i++){
         auto& a=args[i];
+#ifdef SPRIG_WINDOW_TEST
+        if(a=="--interactive"){interactive=true;continue;}
+#endif
         if(a=="--profile"){
 #ifdef SPRIG_WINDOW_TEST
             if(i+1>=args.size()) return 2;
@@ -67,18 +72,31 @@ int main(int argc,char** argv){
 #endif
         }
         else if(a=="--folder" && i+1<args.size()) opts.folders.push_back(args[++i]);
-        else if(a=="--snapshot" && i+1<args.size()) opts.snapshot=args[++i];
+        else if(a=="--snapshot"){
+            if(i+1>=args.size() || args[i+1].empty()) return 2;
+            opts.snapshot=args[++i];
+        }
         else if(a=="--properties") opts.properties=true;
         else if(a=="--continuous") opts.continuous=true;
         else if(a=="--edit") opts.edit=true;
         else if(a.rfind("--",0)!=0) opts.files.push_back(a);
     }
-    if(opts.profile.empty()) opts.profile=sprig::defaultProfile();
+#ifdef SPRIG_WINDOW_TEST
+    if(opts.profile.empty() || !opts.snapshot.empty()){
+        std::fprintf(stderr,"window_test requires a dedicated --profile and uses SPRIG_TEST_SHOTS for captures.\n");
+        return 2;
+    }
+    const bool hidden=!interactive;
+#else
+    const bool hidden=!opts.snapshot.empty();
+    opts.profile=sprig::defaultProfile();
     if(opts.profile.empty()){
+        if(hidden) return 2;
         sprig::startupError("无法在程序旁创建 SprigData。请把程序移到可写的文件夹后重试。");
         return 2;
     }
-    int code=eui_app_run();
+#endif
+    int code=hidden?sprig::runHidden():eui_app_run();
     return code?code:result;
 }
 namespace sprig {

@@ -253,22 +253,26 @@ bool snapshot(const std::string& path){
     int w=0,h=0;
     glfwGetFramebufferSize(window,&w,&h);
     if(w<=0 || h<=0 || std::uint64_t(w)*h>64000000) return false;
-    Bitmap image{w,h,std::vector<unsigned char>(std::size_t(w)*h*4)};
-    GLint fbo=0,old=0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&fbo);
-    // After a fullscreen swap GL_FRONT can still expose the last windowed
-    // frame. Copy EUI's completed frame to the back buffer for readback.
+    // A hidden surface has no reliable front buffer. Read EUI's completed
+    // OpenGL cache directly so even a discarded swap cannot erase the shot.
     auto* backend=core::render::activeRenderBackend();
     const auto& frame=core::render::lastRenderFrameStats();
-    const bool cached=glfwGetWindowMonitor(window) && backend && frame.usedRenderCache &&
+    const bool cached=backend && frame.usedRenderCache &&
                       frame.framebufferWidth==w && frame.framebufferHeight==h;
-    if(cached) backend->blitRenderCache(w,h,core::render::RenderCacheBlitMode::Existing);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+    if(!cached && !glfwGetWindowAttrib(window,GLFW_VISIBLE)) return false;
+    Bitmap image{w,h,std::vector<unsigned char>(std::size_t(w)*h*4)};
+    GLint read=0,draw=0,old=0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+    if(cached) backend->beginRenderCacheFrame(w,h,{});
+    else glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
     glGetIntegerv(GL_READ_BUFFER,&old);
-    glReadBuffer(cached?GL_BACK:GL_FRONT);
+    glReadBuffer(cached?GL_COLOR_ATTACHMENT0:GL_FRONT);
     glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
     glReadBuffer(old);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
+    if(cached) backend->endRenderCacheFrame();
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);
     for(int y=0;y<h/2;y++){
         auto row=image.rgba.begin()+y*w*4;
         std::swap_ranges(row,row+w*4,image.rgba.begin()+(h-1-y)*w*4);

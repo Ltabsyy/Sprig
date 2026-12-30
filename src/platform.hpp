@@ -16,6 +16,7 @@ bool ctrlDown();
 float scaleFactor();
 std::pair<float,float> cursorPosition();
 std::string boldFont();
+int runHidden();
 void windowLimits();
 void setupWindow(bool (*closeRequest)());
 void quit();

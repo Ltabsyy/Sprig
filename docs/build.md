@@ -21,18 +21,18 @@ git submodule update --init -- third_party/EUI-NEO
 .\tools\package.ps1
 ```
 
-构建脚本使用 MSVC x64、静态运行库和 MinSizeRel，在 `build-sprig-ninja` 中编译并运行无窗口测试，安装到 `dist/Sprig-0.9.5/`。用 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON` 打开可见窗口测试，需要可用桌面和 OpenGL 驱动。
+构建脚本使用 MSVC x64、静态运行库和 MinSizeRel，在 `build-sprig-ninja` 中编译并运行无窗口测试，安装到 `dist/Sprig-0.9.6/`。用 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON` 附加[后台图形测试](testing.md#运行测试)，需要图形桌面和 OpenGL 驱动。
 
 | 包 | 内容 |
 | --- | --- |
-| `Sprig-0.9.5-Windows-x64.zip` | 单文件程序、离线说明和许可。按清单打包，不包含个人图库 |
-| `Sprig-0.9.5-source.zip` | 业务源文件、构建脚本、测试、文档与截图、固定版本 EUI-NEO 所需源码和许可 |
+| `Sprig-0.9.6-Windows-x64.zip` | 单文件程序、离线说明和许可。按清单打包，不包含个人图库 |
+| `Sprig-0.9.6-source.zip` | 业务源文件、构建脚本、测试、文档与截图、固定版本 EUI-NEO 所需源码和许可 |
 
 修改 `assets/sprig.svg` 后，可构建可选目标 `sprig_icon`，再运行 `.\build-sprig-ninja\sprig_icon.exe assets/sprig.ico` 生成 Windows 多尺寸图标。CMake 从实际构建的依赖生成 `THIRD-PARTY.txt`，Windows EXE 中也嵌入 MIT 许可和第三方声明。
 
 ## Linux 与 macOS
 
-macOS 需 Xcode 命令行开发工具。Linux 需 C++17 编译器、OpenGL、X11 或 Wayland 开发包、libcurl、SQLite、中文字体，以及 zenity 或 kdialog。非 Windows 平台依赖系统 SQLite 3.24+。以下是源码构建路径，0.9.5 尚未在 Linux 和 macOS 原生桌面完成验收。
+macOS 需 Xcode 命令行开发工具。Linux 需 C++17 编译器、OpenGL、X11 或 Wayland 开发包、libcurl、SQLite、中文字体，以及 zenity 或 kdialog。非 Windows 平台依赖系统 SQLite 3.24+。以下是源码构建路径，0.9.6 尚未在 Linux 和 macOS 原生桌面完成验收。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=MinSizeRel
@@ -44,12 +44,12 @@ cmake --install build --prefix dist
 ## 命令行
 
 ```powershell
-.\dist\Sprig-0.9.5\Sprig.exe --folder .\tests\fixtures
-.\dist\Sprig-0.9.5\Sprig.exe --properties .\tests\fixtures\exif.jpg
-.\dist\Sprig-0.9.5\Sprig.exe --folder .\tests\fixtures --snapshot .\album-check.png
+.\dist\Sprig-0.9.6\Sprig.exe --folder .\tests\fixtures
+.\dist\Sprig-0.9.6\Sprig.exe --properties .\tests\fixtures\exif.jpg
+.\dist\Sprig-0.9.6\Sprig.exe --folder .\tests\fixtures --snapshot .\album-check.png
 ```
 
-可以直接传入多个图片文件或目录。`--folder` 可以重复，和拖入目录一样，直接添加为多级相册。`--properties` 显示属性，`--edit` 进入编辑，`--continuous` 本次使用连续排列。`--snapshot` 截取窗口到新文件后退出，不覆盖已有文件。
+可以直接传入多个图片文件或目录。`--folder` 可以重复，和拖入目录一样，直接添加为多级相册。`--properties` 显示属性，`--edit` 进入编辑，`--continuous` 本次使用连续排列。`--snapshot` 使用隐藏窗口渲染，保存 PNG 后退出，不激活窗口，也不覆盖已有文件。
 
 发行程序固定使用程序旁的 `SprigData`，截图模式也会使用同一套设置和索引。需要隔离时请把 EXE 复制到新的可写目录。只有专用窗口测试程序接受 `--profile`。
 

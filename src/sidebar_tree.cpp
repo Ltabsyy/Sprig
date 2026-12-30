@@ -61,9 +61,9 @@ void Sprig::albumList(Ui& u){
     // through hover, so a press can start in the rail and end over the grid.
     const auto axis=u.find("seek");
     const float cap=std::max(rail,axis?axis->x:width-16);
-    const float gutter=limit>0?14.f:0.f;
-    const float w=floating?std::min(std::max(rail,tree.natural+gutter),cap):rail;
-    const float rowW=w-gutter;
+    // The scrollbar fits in the row's right margin, between the menu and
+    // the splitter. Its presence must not change the panel or row geometry.
+    const float w=floating?std::clamp(tree.natural,rail,cap):rail;
     const float shown=floating?std::min(avail,content):avail;
     string folderTip;
     float folderY=0;
@@ -106,8 +106,9 @@ void Sprig::albumList(Ui& u){
                     (modal==Modal::AlbumMenu && managedFolder.id==f.id);
                 const float y=offsets[k]-folderScroll, h=child?rowHeight:40.f;
                 const bool showMore=!slim && (!child || hot || selected);
-                const float right=rowW-(showMore?49:16);
-                const float textX=std::min(tree.hot==arrow?tree.arrowX:labelX(f.depth),right-55);
+                const float right=w-(showMore?49:16);
+                // Only child arrows sit to the left of the label and pin its indent.
+                const float textX=std::min(child && tree.hot==arrow?tree.arrowX:labelX(f.depth),right-55);
                 const float endX=right-(!child && branch?28:0);
                 const auto tint=f.offline?theme.red:highlight||contains?theme.green:theme.ink;
                 const auto style=buttonFill(highlight?Selected:Normal);
@@ -117,7 +118,7 @@ void Sprig::albumList(Ui& u){
                     else hover(key,active);
                 };
                 auto row=u.rect(id);
-                row.position(child?0.f:12.f,y).size(child?rowW:rowW-24,h).radius(9)
+                row.position(child?0.f:12.f,y).size(child?w:w-24,h).radius(9)
                     .accessibleName(f.name)
                     .onContextMenu(menu).onFileDrop(dropHandler()).onScroll(scrollFolders)
                     .onHover([over,id](bool active){over(id,active);})
@@ -131,7 +132,7 @@ void Sprig::albumList(Ui& u){
                 else row.states(style.resting,style.hover,style.pressed);
                 row.build();
                 if(child){
-                    if(highlight || hot) box(u,id+".bg",12,y+1,rowW-24,h-2,
+                    if(highlight || hot) box(u,id+".bg",12,y+1,w-24,h-2,
                         highlight?theme.mint:alpha(theme.green,.07f),7);
                     if(f.depth>1) box(u,id+".line",textX-36,y,1,h,theme.line);
                     if(!branch) box(u,id+".dot",textX-21,y+15,4,4,highlight?theme.green:theme.track,2);
@@ -164,7 +165,7 @@ void Sprig::albumList(Ui& u){
                 const auto name=(f.offline?"离线 · ":"")+f.name;
                 label(u,id+".name",albumLabel(name,space,weight),textX,y,space,h,14,tint,weight);
                 if(showMore){
-                    const float x=rowW-46;
+                    const float x=w-46;
                     u.rect(more).position(x,y+(h-28)/2).size(30,28).radius(7)
                         .states(fill.resting,fill.hover,fill.pressed).accessibleName("管理相册 "+f.name)
                         .onHover([over,more](bool active){over(more,active);})
@@ -182,7 +183,7 @@ void Sprig::albumList(Ui& u){
                 auto seek=[this,thumb,travel,limit](double py){
                     folderScroll=std::clamp((float(py)/dpi-listTop-thumb/2)/std::max(1.f,travel),0.f,1.f)*limit;
                 };
-                u.rect("dirs.seek").position(w-14,0).size(10,avail).color(clear)
+                u.rect("dirs.seek").position(w-12,0).size(8,avail).color(clear)
                     .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);})
                     .onScroll(scrollFolders).build();
                 keepPanel("dirs.seek");

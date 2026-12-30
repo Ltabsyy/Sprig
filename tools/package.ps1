@@ -15,7 +15,7 @@ try {
     $zip = "Sprig-$version-Windows-x64.zip"
     $source = "Sprig-$version-source.zip"
     Copy-Item -LiteralPath docs/portable.md -Destination "$release/README.md"
-    tar.exe -a -cf "dist/$zip" -C "$release" Sprig.exe LICENSE LICENSES/FTL.txt LICENSES/legacy-MIT.txt THIRD-PARTY.txt README.md
+    tar.exe -a -cf "dist/$zip" -C "$release" Sprig.exe LICENSE LICENSES/FTL.txt THIRD-PARTY.txt README.md
     if ($LASTEXITCODE) { throw 'Binary archive failed' }
     # Include the pinned build inputs, excluding the submodule's demo apps,
     # example assets and local Git metadata.

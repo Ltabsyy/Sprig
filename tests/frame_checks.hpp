@@ -86,10 +86,10 @@ class Probe {
     double sent=0;
 public:
     bool complete() const {return step==done;}
-    const char* check(const sprig::Sprig& a,eui::Ui& ui){
+    const char* check(const sprig::Sprig& a,eui::Ui& ui,bool interactive){
         Window w(a.dpi);
         if(!w.hwnd) return "missing GLFW Win32 handle";
-        if(!IsWindowVisible(w.hwnd) || std::abs(w.client.right-w.px(a.width))>1 ||
+        if((interactive && !IsWindowVisible(w.hwnd)) || std::abs(w.client.right-w.px(a.width))>1 ||
            std::abs(w.client.bottom-w.px(a.height))>1) return nullptr;
         if(step!=initial && sprig::now()-sent<.06) return nullptr;
         const int right=w.client.right;
@@ -109,6 +109,8 @@ public:
                 if(!w.clientControl(ui,id)) return "album controls";
             if(w.hit(right-w.px(115),w.px(19))!=HTMINBUTTON ||
                w.hit(right-w.px(23),w.px(19))!=HTCLOSE) return "minimize/close hit";
+            if(w.hit(right-w.px(69),w.px(19))!=HTMAXBUTTON) return "maximize hit";
+            if(!interactive){step=done;return nullptr;}
             if(!w.maximizeButton(true)) return "maximize hit for Snap";
             step=releasedOutside;
         }else if(step==releasedOutside){

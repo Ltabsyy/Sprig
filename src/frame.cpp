@@ -19,6 +19,7 @@ struct WindowFrame::Placement {
     GLFWwindow* window=nullptr;
     int x=0,y=0,w=0,h=0,cursor=GLFW_CURSOR_NORMAL;
     double hideAt=0;
+    bool hiddenWindow=false;
 #ifdef _WIN32
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 #else
@@ -64,6 +65,14 @@ bool WindowFrame::setFullscreen(bool enable){
         auto state=std::make_unique<Placement>();
         state->window=window;
         state->cursor=glfwGetInputMode(window,GLFW_CURSOR);
+        // Attaching a monitor can show even a hidden GLFW window. Keep the
+        // fullscreen canvas and input behavior inside its existing drawable.
+        if(!glfwGetWindowAttrib(window,GLFW_VISIBLE)){
+            state->hiddenWindow=true;
+            state->hideAt=now()+cursorDelay;
+            saved=std::move(state);
+            return true;
+        }
         if(glfwGetPlatform()!=GLFW_PLATFORM_WAYLAND) glfwGetWindowPos(window,&state->x,&state->y);
         glfwGetWindowSize(window,&state->w,&state->h);
         auto monitor=currentMonitor(state->x,state->y,state->w,state->h);
@@ -87,6 +96,7 @@ bool WindowFrame::setFullscreen(bool enable){
         auto state=std::move(saved);
         auto* window=state->window;
         glfwSetInputMode(window,GLFW_CURSOR,state->cursor);
+        if(state->hiddenWindow) return true;
         // GLFW automatically detaches a window when its monitor disappears.
         if(glfwGetWindowMonitor(window))
             glfwSetWindowMonitor(window,nullptr,state->x,state->y,state->w,state->h,GLFW_DONT_CARE);
@@ -101,7 +111,7 @@ bool WindowFrame::setFullscreen(bool enable){
     return true;
 }
 bool WindowFrame::lostMonitor() const {
-    return saved && !glfwGetWindowMonitor(saved->window);
+    return saved && !saved->hiddenWindow && !glfwGetWindowMonitor(saved->window);
 }
 bool WindowFrame::pointerActivity(){
     if(!saved) return false;

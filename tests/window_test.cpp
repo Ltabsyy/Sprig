@@ -67,7 +67,7 @@ static const char* checkSampler() {
     return nullptr;
 }
 
-int probe(sprig::Sprig& a,eui::Ui& ui){
+int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
     using namespace sprig;
     using Key=eui::InputKey;
     static const auto started=now();
@@ -115,6 +115,18 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     };
     auto dir=[](int id){return "dir"+to_string(id);};
     auto treeRow=[](int id){return "tree."+to_string(id);};
+    // Compare declared bounds. Layout has not committed the current frame yet.
+    static vector<float> rootLayout;
+    auto albumBounds=[&](int id){
+        vector<float> bounds;
+        const auto row=dir(id);
+        for(const auto& part:{row,row+".name",row+".toggle",row+".more",string("add")}){
+            auto n=ui.find(part);
+            if(!n) return vector<float>{};
+            bounds.insert(bounds.end(),{n->x,n->width.value});
+        }
+        return bounds;
+    };
     auto card=[&](int id){
         const auto& cards=a.library.cards();
         for(int i=0;i<int(cards.size());++i) if(cards[i].id==id) return "folder.card."+to_string(i);
@@ -162,10 +174,15 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         eui::KeyEvent k; k.key=key;k.modifiers.control=ctrl;k.modifiers.super=ctrl;
         a.key(k);
     };
+    static const bool shots=std::getenv("SPRIG_TEST_SHOTS")!=nullptr;
+    static bool captureFailed=false;
     auto captureStage=[&](const char* name){
-        if(std::getenv("SPRIG_TEST_SHOTS")){
+        if(shots){
             const auto path=fs::u8path(a.options.profile)/(string(name)+"-"+to_string(std::uint64_t(started*1000))+".png");
-            snapshot(path.u8string());
+            if(!snapshot(path.u8string())){
+                std::cerr<<"Could not capture "<<path.u8string()<<"\n";
+                captureFailed=true;
+            }
         }
     };
     auto readScreen=[&]{
@@ -180,7 +197,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto node=ui.find(id);
         return node && node->disabled && !node->onClick;
     };
-    auto separated=[&](const char* left,const char* right){
+    auto separated=[&](const string& left,const string& right){
         auto l=ui.find(left),r=ui.find(right);
         return l && r && l->x+l->width.value<=r->x;
     };
@@ -212,12 +229,12 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         return std::abs(center-expected)<.01f;
     };
     auto fullscreenFits=[&]{
-        if(!a.frame.fullscreen() || !glfwGetWindowMonitor(glfwGetCurrentContext())) return false;
+        if(!a.frame.fullscreen() || bool(glfwGetWindowMonitor(glfwGetCurrentContext()))!=interactive) return false;
         int w=0,h=0;
         glfwGetFramebufferSize(glfwGetCurrentContext(),&w,&h);
         if(std::abs(a.width*a.dpi-w)>1 || std::abs(a.height*a.dpi-h)>1) return false;
 #ifdef _WIN32
-        if(!frame_test::Window(a.dpi).coversMonitor()) return false;
+        if(interactive && !frame_test::Window(a.dpi).coversMonitor()) return false;
 #endif
         for(auto id:{"rail","tab.0","back","frame.2","props","footer.line","fullscreen","hint"})
             if(ui.find(id)) return false;
@@ -232,6 +249,14 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
                std::abs(2*image->x+image->width.value-a.width)*a.dpi<1.1f &&
                std::abs(2*image->y+image->height.value-a.height)*a.dpi<1.1f;
     };
+#ifdef _WIN32
+    if(!interactive){
+        auto hwnd=glfwGetWin32Window(glfwGetCurrentContext());
+        if(IsWindowVisible(hwnd) || IsZoomed(hwnd) || GetForegroundWindow()==hwnd || GetCapture()==hwnd)
+            return fail("background test took over the desktop");
+    }
+#endif
+    if(captureFailed) return fail("stage capture failed");
     if(now()-started>70) return fail("timeout");
     if(!a.library.ready || a.library.busy || a.library.revision<a.filterRevision) return 0;
     if(stage==0){
@@ -239,6 +264,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         static bool initialized=false;
         if(!initialized){
             initialized=true;
+            std::cout<<(interactive?"Interactive":"Hidden")<<" window, OpenGL "<<glGetString(GL_RENDERER)<<"\n";
             a.prefs={};
             a.applyFilter();
             return 0;
@@ -253,7 +279,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
            add->hoverColor.a<=0 || add->hoverColor.a>.12f) return fail("hover should fade one light tint");
 #ifdef _WIN32
         static frame_test::Probe frame;
-        if(auto error=frame.check(a,ui)) return fail(error);
+        if(auto error=frame.check(a,ui,interactive)) return fail(error);
         if(!frame.complete()) return 0;
 #endif
         if(auto error=checkSampler()) return fail(error);
@@ -336,11 +362,16 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         press(Key::Y,true);
         if(!a.dirty()) return fail("redo");
 #ifdef _WIN32
-        if(!frame_test::Window(a.dpi).clickClose() || a.modal!=Modal::Unsaved)
-            return fail("custom close bypassed dirty guard");
+        if(interactive){
+            if(!frame_test::Window(a.dpi).clickClose()) return fail("custom close");
+        }else{
+            // Test the native close callback without capturing the desktop mouse.
+            SendMessageW(frame_test::Window(a.dpi).hwnd,WM_CLOSE,0,0);
+        }
 #else
         if(a.closing()) return fail("dirty guard");
 #endif
+        if(a.modal!=Modal::Unsaved) return fail("close bypassed dirty guard");
     }else if(stage==4){
         if(!ui.find("discard") || a.modal!=Modal::Unsaved) return fail("exit dialog");
         press(Key::Escape);press(Key::W,true);
@@ -400,7 +431,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!ui.find("about.name") || ui.find("about.name")->text!=expectedName ||
            !ui.find("link.title") || ui.find("link.title")->text!="github.com/Ltabsyy/Sprig" ||
            !ui.find("link") || !ui.find("link")->onClick) return fail("settings version and repository");
-        if(std::getenv("SPRIG_TEST_SHOTS") && now()-stageStarted<.15) return 0;
+        if(shots && now()-stageStarted<.15) return 0;
         captureStage("about");
         if(!click("names") || a.prefs.showNames) return fail("hide filenames");
         press(Key::Escape);
@@ -773,15 +804,17 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             return fail("Esc did not restore windowed view");
 #ifdef _WIN32
         frame_test::Window window(a.dpi);
-        if(!EqualRect(&normalBounds,&window.outer) || !window.maximizeButton()) return fail("normal window placement");
+        if(!EqualRect(&normalBounds,&window.outer) || (interactive && !window.maximizeButton())) return fail("normal window placement");
 #endif
     }else if(stage==56){
         if(now()-stageStarted<.2) return 0;
 #ifdef _WIN32
-        frame_test::Window window(a.dpi);
-        if(!IsZoomed(window.hwnd)) return fail("maximize before fullscreen");
-        maximizedBounds=window.outer;
-        if(!window.pressF11()) return fail("queue native F11");
+        if(interactive){
+            frame_test::Window window(a.dpi);
+            if(!IsZoomed(window.hwnd)) return fail("maximize before fullscreen");
+            maximizedBounds=window.outer;
+            if(!window.pressF11()) return fail("queue native F11");
+        }else press(Key::F11);
 #else
         press(Key::F11);
 #endif
@@ -823,7 +856,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             return fail("old pan or zoom leaked to the next photo");
 #ifdef _WIN32
         frame_test::Window window(a.dpi);
-        if(!IsZoomed(window.hwnd) || !EqualRect(&maximizedBounds,&window.outer) || !window.maximizeButton())
+        if(interactive && (!IsZoomed(window.hwnd) || !EqualRect(&maximizedBounds,&window.outer) || !window.maximizeButton()))
             return fail("F11 did not restore maximized placement");
 #endif
     }else if(stage==61){
@@ -1133,11 +1166,19 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         d.y=100*a.dpi;bar->onDrag(d);
         if(a.folderScroll!=0) return fail("sidebar drag");
     }else if(stage==99){
+        // Captures read the previously rendered frame, not this composition.
+        if(shots && now()-stageStarted<.1) return 0;
+        rootLayout=albumBounds(outingId);
+        if(rootLayout.empty() || !separated(dir(outingId)+".more","dirs.seek") ||
+           !separated("dirs.seek","rail.split")) return fail("sidebar scrollbar hit area");
+        captureStage("tree-scroll");
         if(!click(dir(outingId)+".toggle") || a.root==outingId) return fail("disclosure navigated");
+    }else if(stage==100){
+        if(!a.library.folder(outingId)->collapsed || (shots && now()-stageStarted<.1)) return 0;
+        captureStage("tree-no-scroll");
+        if(ui.find("dirs.seek") || rootLayout!=albumBounds(outingId)) return fail("scrollbar moved album controls");
         if(!click("rail.split") || !click("rail.split") || a.prefs.railWidth!=240)
             return fail("reset sidebar width");
-    }else if(stage==100){
-        if(!a.library.folder(outingId)->collapsed) return 0;
         if(!click(dir(tripId))) return fail("open trip");
     }else if(stage==101){
         if(a.root!=tripId || a.library.cards().size()!=2 || a.library.photos().size()!=1 ||
@@ -1157,7 +1198,28 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!panel || panel->width.value<=a.rail || panel->width.value>ui.find("seek")->x ||
            ui.find(treeRow(dawnId)+".name")->text!=dawnName || ui.find("grid")->x!=gridX ||
            ui.find("grid")->width.value!=gridW || ui.find("rail.split")) return fail("hover width changed grid");
-        captureStage("tree-wide");
+        const auto toggle=dir(outingId)+".toggle";
+        auto arrow=ui.find(toggle);
+        if(!arrow || !album) return fail("missing top-level disclosure");
+        static int phase=0;
+        if(phase==0){
+            rootLayout=albumBounds(outingId);
+            if(rootLayout.empty() || ui.find("dirs.seek")) return fail("initial floating layout");
+            captureStage("tree-wide");
+        }else{
+            if(a.tree.hot!=toggle || rootLayout!=albumBounds(outingId) ||
+               ui.find(dir(outingId)+".name")->text!="秋游") return fail("floating disclosure moved label or controls");
+            if(phase==1) captureStage("tree-root-hover");
+            if(phase>=2){
+                if(a.library.folder(outingId)->collapsed!=(phase==3)) return 0;
+                if(bool(ui.find("dirs.seek"))!=(phase==2)) return fail("floating scrollbar");
+                if(phase==2) captureStage("tree-wide-scroll");
+            }
+        }
+        if(phase<3){
+            point(arrow->x+12,ui.find("dirs")->y+arrow->y+13,phase?Left:Move);
+            ++phase;stageStarted=now();return 0;
+        }
         point(panel->width.value-30,ui.find("dirs")->y+album->y+album->height.value+2);
     }else if(stage==104){
         if(now()-stageStarted<.1) return 0;

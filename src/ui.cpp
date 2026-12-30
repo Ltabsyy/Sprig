@@ -31,24 +31,16 @@ float measure(const string& text,float size,int weight){
 }
 // Keep the distinguishing end of long paths. Use the renderer's UTF-8
 // caret boundaries so the same code works at fractional display scales.
-static string albumLabel(const string& text,float width,int weight){
+string albumLabel(const string& text,float width,int weight,float size){
     const auto scale=scaleFactor();
-    auto metrics=core::TextPrimitive::measureTextMetrics(text,typeface(weight),14*1.25f*scale,weight);
+    auto metrics=core::TextPrimitive::measureTextMetrics(text,typeface(weight),size*1.25f*scale,weight);
     const auto& bytes=metrics.byteIndices;
     const auto& pos=metrics.caretX;
     if(metrics.width<=width*scale || bytes.size()<3 || pos.size()!=bytes.size()) return text;
-    const auto room=(width-measure("…",14,weight)-1)*scale;
+    const auto room=(width-measure("…",size,weight)-1)*scale;
     std::size_t left=0,right=bytes.size()-1;
     while(left+1<right && pos[left+1]<=room*.38f) ++left;
-    // Prefer a complete prefix and suffix, e.g. 杭州-…-断桥-夜景.
-    const auto first=text.find('-');
-    const bool joined=first!=string::npos && first+1<=bytes[left];
-    if(joined) while(left && bytes[left]>first+1) --left;
     while(right>left+1 && pos.back()-pos[right-1]+pos[left]<=room) --right;
-    if(joined){
-        const auto split=text.find('-',bytes[right]);
-        if(split!=string::npos) return text.substr(0,first+1)+"…"+text.substr(split);
-    }
     return text.substr(0,bytes[left])+"…"+text.substr(bytes[right]);
 }
 vector<string> wrapText(const string& s,float width,std::size_t limit){
@@ -101,6 +93,10 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
         {"grid","M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"},
         {"heart","M12 21L3.5 12.5C-2.2 6.4 6.5 -1.9 12 5C17.5 -1.9 26.2 6.4 20.5 12.5Z"},
         {"folder","M2 7V5Q2 3 4 3H10L13 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18Z M2 9H22"},
+        {"folder.add","M2 7V5Q2 3 4 3H10L13 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18Z M12 10v7M8.5 13.5h7"},
+        {"folder.open","M3 17V5Q3 3 5 3H10L13 6H19Q21 6 21 8 M3 20L6 10H23L20 20Z"},
+        {"hide","M3 3l18 18M9 5.5Q17 3 22 12Q21 14 19 16M6 7Q3 9 2 12Q8 22 17 18M9 10A3.6 3.6 0 0 0 14 15"},
+        {"stack","M2 7l10-5 10 5-10 5Z M2 12l10 5 10-5M2 17l10 5 10-5"},
         {"more","M12 4v.1M12 12v.1M12 20v.1"},
         {"rename","M4 16L16 4a3 3 0 0 1 4 4L8 20l-5 1z M14 6l4 4 M13 20h8"},
         {"open","M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7 M14 3h7v7 M21 3L10 14"},
@@ -205,11 +201,11 @@ void Sprig::showHint(Ui& u,const string& text,float center,float top,float botto
         u.rect("hint.wait."+hovered).size(1,1).color(clear).onTimer(.45f,[]{app::requestUpdate();}).build();
         return;
     }
-    const float gap=7, left=beside?rail+gap:8;
+    const float gap=7, left=beside?std::max(center,rail)+gap:8;
     const float w=std::min(width-left-8,measure(text,13)+22);
     if(w<24) return;
     const auto limit=std::size_t(std::max(1,int((height-26)/20)));
-    auto lines=beside?wrapText(text,w-22,limit):vector<string>{text};
+    auto lines=wrapText(text,w-22,limit);
     const float h=10+20*lines.size();
     const float x=beside?left:std::clamp(center-w/2,8.f,std::max(8.f,width-w-8));
     float y=beside?std::clamp((top+bottom-h)/2,8.f,std::max(8.f,height-h-8)):bottom+gap;
@@ -238,7 +234,7 @@ static int railLimit(float width){
     return std::clamp(std::min(int(width*.32f),int(width)-524),Preferences::railMin,Preferences::railMax);
 }
 void Sprig::sidebarSplitter(Ui& u){
-    const bool enabled=!prefs.collapsed && !frame.fullscreen() && modal==Modal::None;
+    const bool enabled=!prefs.collapsed && !frame.fullscreen() && modal==Modal::None && tree.hot.empty();
     if(!enabled) split.pressed=split.hot=false;
     const bool highlight=split.hot || split.pressed;
     // EUI provides arrow and hand shapes. Use the same GLFW window for the
@@ -292,17 +288,22 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     theme=prefs.dark?darkPalette:lightPalette;
     if(dpi!=scaleFactor()) iconTextures.clear();
     width=s.width; height=s.height; dpi=scaleFactor();
-    const auto* previous=library.folder(root);
-    const int source=previous?previous->source:0;
+    const auto rules=library.exclusionRevision;
     if(library.poll()){
+        if(library.exclusionRevision!=rules) syncExclusions(rules);
         for(int id:library.forgotten) prefs.forgetAlbum(id);
-        const auto* selected=library.folder(root);
-        if(root && (!selected || (selected->parent && !selected->direct))){
-            root=library.folder(source)?source:0;
-            query.clear();
+        if(root && !library.folder(root)){
+            // The worker can prune more than one now-empty ancestor. Keep an
+            // open picture (including a dirty edit) independent of the grid.
+            while(!ancestors.empty() && !library.folder(ancestors.front())) ancestors.erase(ancestors.begin());
+            root=ancestors.empty()?0:ancestors.front();
+            if(root) ancestors.erase(ancestors.begin());
+            revealRoot=true;
+            pathMenu={};
             applyFilter();
         }
-        if(modal==Modal::AlbumMenu || modal==Modal::Exclusions || modal==Modal::Remove || modal==Modal::RenameAlbum){
+        if(modal==Modal::AlbumMenu || modal==Modal::Exclusions || modal==Modal::ExcludeMany ||
+           modal==Modal::Remove || modal==Modal::RenameAlbum){
             if(auto f=library.folder(managedFolder.id)) managedFolder=*f;
             else dismissDialog();
         }
@@ -314,13 +315,11 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     }
     images.poll();
     if(options.edit && images.current.loaded && active>=0){options.edit=false;edit();}
-    if(!library.choices.empty() && modal==Modal::None && !frame.fullscreen()){
-        modal=Modal::AddAlbum;
-        importMode=Subfolders::Tree;
-        applyRemaining=false;
-        expires=0;
-    }
+    frame.sortTools=frame.zoomTools={};
+    if(viewing || (modal==Modal::None ? pathMenu.hot.empty() : modal!=Modal::AlbumMenu))
+        pathMenu={};
     if(frame.fullscreen()){
+        tree.hot.clear();
         rail=0;
         sidebarSplitter(u);
         canvas(u,width,height,0);
@@ -330,13 +329,14 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     }
     rail=prefs.collapsed?64:std::min(prefs.railWidth,railLimit(width));
     box(u,"page",0,0,width,height,theme.surface);
-    sidebar(u,revealRoot);
-    revealRoot=false;
+    sidebar(u);
     if(viewing) viewer(u); else album(u);
+    albumList(u);
+    if(root && pathMenu.open) folderMenu(u,rail+albumPadding());
     sidebarSplitter(u);
     images.finishFrame();
     if(modal!=Modal::None)
-        u.stack("modal.scope").size(width,height).focusScope()
+        u.stack("modal.scope").size(width,height).zIndex(40).focusScope()
             .onDismiss([this]{dismissDialog();})
             .content([&]{dialog(u);}).build();
     frame.modal=modal!=Modal::None;
@@ -348,7 +348,7 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
         label(u,"toast.msg",message,(width-w)*.5f+12,height-106,w-24,38,14,theme.ink,400,Align::Center);
     }
 }
-void Sprig::sidebar(Ui& u,bool revealAlbum){
+void Sprig::sidebar(Ui& u){
     bool slim=rail<100;
     box(u,"rail",0,0,rail,height,theme.paper);
     box(u,"rule",rail-1,0,1,height,theme.line);
@@ -366,106 +366,11 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
     nav("all","grid","所有照片",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
     nav("favorites","heart","我的收藏",119,!viewing&&favorites,[this]{browse(0,true);});
     box(u,"sep",19,178,rail-38,1,theme.line);
-    if(!slim) label(u,"folders","相册",24,186,110,40,13,theme.gray,500);
-    button(u,"add","plus","",slim?14:rail-48,189,36,34,[this]{check([this]{pick(true);});});
-    float shift=slim?46.f:0.f;
-    float avail=std::max(1.f,height-230-108-shift-(library.busy?64:0));
-    const auto& folders=library.folders();
-    const auto& rows=library.sidebar();
-    float limit=std::max(0.f,44.f*rows.size()-avail);
-    if(revealAlbum){
-        auto it=std::find_if(rows.begin(),rows.end(),[&](auto i){return folders[i].id==root;});
-        if(it!=rows.end()){
-            const float top=44.f*(it-rows.begin());
-            folderScroll=std::min(top,std::max(folderScroll,top+40-avail));
-        }
-    }
-    folderScroll=std::clamp(folderScroll,0.f,limit);
-    string folderTip;
-    float folderY=0;
-    auto scrollFolders=[this](auto& e){folderScroll-=wheel(e,58);};
-    u.stack("dirs").position(0,230).size(rail,avail).clip()
-        .onFileDrop(dropHandler())
-        .onScroll(scrollFolders).content([&]{
-        const auto first=std::size_t(folderScroll/44);
-        float y=first*44.f-folderScroll;
-        for(auto i=first;i<rows.size() && y<avail;++i,y+=44){
-            const auto& f=folders[rows[i]];
-            if(y+42>=0){
-                auto id="dir"+to_string(f.id);
-                bool selected=!viewing&&root==f.id;
-                auto manage=[this,n=f.id,y]{
-                    const auto* folder=library.folder(n);
-                    if(!folder) return;
-                    managedFolder=*folder;
-                    albumMenuY=230+y;
-                    modal=Modal::AlbumMenu;
-                };
-                auto menu=[manage](auto&,auto&){manage();};
-                const auto row=buttonFill(selected?Selected:Normal);
-                u.rect(id).position(12,y).size(rail-24,40).radius(9)
-                    .states(row.resting,row.hover,row.pressed)
-                    .accessibleName(f.name)
-                    .onHover([this,id](bool over){hover(id,over);})
-                    .onClick([this,n=f.id]{check([this,n]{browse(n,false);});})
-                    .onFileDrop(dropHandler())
-                    .onContextMenu(menu)
-                    .onScroll(scrollFolders).build();
-                Color c=f.offline?theme.red:selected?theme.green:theme.ink;
-                const float iconX=slim?23.f:f.parent?47.f:35.f;
-                icon(u,id+".ico","folder",iconX,y+11,18,c);
-                if(f.collapsed && !viewing && !selected && library.inBranch(root,f.id))
-                    box(u,id+".indicator",iconX+12,y+23,7,7,theme.green,4);
-                if(!slim){
-                    if(!f.parent && f.descendants){
-                        const auto arrow=id+".arrow";
-                        auto fill=buttonFill(Normal);
-                        u.rect(arrow).position(iconX-22,y+5).size(22,30).radius(7)
-                            .states(fill.resting,fill.hover,fill.pressed)
-                            .accessibleName((f.collapsed?"展开 ":"折叠 ")+f.name)
-                            .onClick([this,n=f.id,closed=f.collapsed]{library.collapse(n,!closed);})
-                            .onContextMenu(menu)
-                            .onScroll(scrollFolders).build();
-                        icon(u,arrow+".i",f.collapsed?"right":"down",iconX-19,y+12,16,selected?theme.green:theme.gray);
-                    }
-                    const float room=rail-iconX-72;
-                    const int weight=selected?600:400;
-                    label(u,id+".name",albumLabel((f.offline?"离线 · ":"")+f.name,room,weight),
-                          iconX+24,y,room,40,14,c,weight);
-                    const auto more=id+".more";
-                    const auto fill=buttonFill(Normal);
-                    u.rect(more).position(rail-46,y+5).size(30,30).radius(7)
-                        .states(fill.resting,fill.hover,fill.pressed)
-                        .accessibleName("管理相册 "+f.name)
-                        .onHover([this,more](bool over){hover(more,over);})
-                        .onClick(manage).onContextMenu(menu)
-                        .onFileDrop(dropHandler())
-                        .onScroll(scrollFolders).build();
-                    icon(u,more+".i","more",rail-40,y+11,18,selected?theme.green:theme.gray);
-                    if(hovered==more){folderTip="管理相册";folderY=230+y;}
-                }
-                if(hovered==id && modal==Modal::None){
-                    folderTip=f.name==f.folderName()?f.path:f.name+"  ·  "+f.path;
-                    folderY=230+y;
-                }
-            }
-        }
-    }).build();
-    if(limit>0 && avail>26){
-        const float bar=std::max(24.f,avail*avail/(avail+limit));
-        box(u,"dirs.scroll",rail-10,230+folderScroll/limit*(avail-bar),4,bar,theme.track,2);
-        auto seek=[this,bar,avail,limit](double py){
-            folderScroll=limit*std::clamp((float(py)/dpi-230-bar/2)/(avail-bar),0.f,1.f);
-        };
-        u.rect("dirs.seek").position(rail-14,230).size(10,avail).color(clear)
-            .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);})
-            .onScroll(scrollFolders).build();
-    }
-    if(!folderTip.empty()) showHint(u,folderTip,rail,folderY,folderY+40,true);
+    const float shift=slim?46.f:0.f;
     if(library.busy){
         string title=library.paused?"继续扫描":"暂停扫描";
         button(u,"pause",library.paused?"play":"pause",slim?"":title,12,height-164-shift,rail-24,34,[this]{library.pause(!library.paused);},Normal,Align::Left);
-        if(!slim) label(u,"count","已检查 "+to_string(library.scanned)+(library.discovering?" 个文件夹":" 张"),
+        if(!slim) label(u,"count","已检查 "+to_string(library.scanned)+" 张",
                         23,height-133,rail-40,22,12,theme.green);
     }
     nav("view","image","查看图片",height-100-shift,viewing,[this]{if(!viewing) activate(active);});
@@ -473,7 +378,6 @@ void Sprig::sidebar(Ui& u,bool revealAlbum){
     float tx=rail-52,ty=height-54-shift;
     button(u,"theme",prefs.dark?"sun":"moon","",tx,ty,40,41,[this]{prefs.dark=!prefs.dark;saveSettings();});
     hint(u,"theme",prefs.dark?"切换到浅色":"切换到深色");
-    hint(u,"add","添加文件夹");
     hint(u,"collapse",slim?"展开侧栏":"收起侧栏");
     if(slim){
         hint(u,"all","所有照片");
@@ -499,52 +403,8 @@ void Sprig::welcome(Ui& u,bool files){
         label(u,"shortcut","Ctrl + O",rail,top+141,width-rail,28,12,theme.gray,400,Align::Center);
     } else {
         button(u,"add.first","folder","添加文件夹",center-146,top+92,134,42,[this]{pick(true);},Primary);
-        button(u,"pics","","扫描系统图片目录",center+1,top+92,145,42,[this]{auto dir=picturesFolder();if(!dir.empty()) importFolders({dir});else pick(true);},Soft);
+        button(u,"pics","","扫描系统图片目录",center+1,top+92,145,42,[this]{auto dir=picturesFolder();if(!dir.empty()) library.add(dir);else pick(true);},Soft);
     }
-}
-void Sprig::addAlbumDialog(Ui& u){
-    auto& batch=library.choices.front();
-    const auto& path=batch.front();
-    const bool multi=batch.size()>1;
-    const float w=std::min(464.f,width-24),h=multi?408.f:372.f;
-    const float x=(width-w)/2,y=(height-h)/2;
-    auto cancel=[this]{finishImport(false);};
-    u.rect("modal").position(x,y).size(w,h).color(theme.surface).radius(16).blockPointer().build();
-    label(u,"modal.title","如何处理子文件夹？",x+24,y+13,w-76,40,19,theme.ink,650);
-    button(u,"dismiss","close","",x+w-49,y+16,32,32,cancel);
-    icon(u,"import.icon","folder",x+25,y+56,17,theme.gray);
-    auto shortPath=measure(path,13)>w-74?"…"+fs::u8path(path).parent_path().filename().u8string()
-        +" / "+fs::u8path(path).filename().u8string():path;
-    label(u,"import.path",shortPath,x+50,y+49,w-74,30,13,theme.gray);
-    auto option=[&](Subfolders mode,const string& id,const string& title,const string& detail){
-        const float top=y+90+int(mode)*70;
-        const bool selected=mode==importMode;
-        const auto fill=buttonFill(selected?Selected:Soft);
-        auto row=u.rect(id);
-        row.position(x+20,top).size(w-40,64).radius(10).accessibleName(title+"，"+detail);
-        row.states(fill.resting,fill.hover,fill.pressed).onClick([this,mode]{importMode=mode;});
-        row.build();
-        u.rect(id+".ring").position(x+36,top+24).size(16,16).radius(8).color(clear)
-            .border(1.5f,selected?theme.green:theme.gray).build();
-        if(selected) box(u,id+".dot",x+40,top+28,8,8,theme.green,4);
-        label(u,id+".title",title,x+66,top+7,w-104,26,15,selected?theme.green:theme.ink,600);
-        label(u,id+".detail",detail,x+66,top+32,w-104,23,13,theme.gray);
-    };
-    option(Subfolders::Include,"import.include","合并为一个相册","把本层和所有子文件夹中的照片放在同一个相册。");
-    option(Subfolders::Ignore,"import.ignore","仅当前文件夹","只收录本层照片，跳过所有子文件夹。");
-    option(Subfolders::Tree,"import.tree","按子相册展示","子相册平铺在下一层，可单独查看或汇总下层照片。");
-    if(multi){
-        const auto text="对本次其余 "+to_string(batch.size()-1)+" 个文件夹使用相同选择";
-        u.rect("import.remaining").position(x+20,y+300).size(w-40,36).color(clear)
-            .accessibleName(text).onClick([this]{applyRemaining=!applyRemaining;}).build();
-        u.rect("import.box").position(x+26,y+310).size(16,16).radius(4)
-            .color(applyRemaining?theme.primary:clear).border(1,applyRemaining?theme.primary:theme.gray).build();
-        if(applyRemaining) icon(u,"import.tick","check",x+27,y+311,14,white);
-        label(u,"import.batch",text,x+51,y+300,w-76,36,13,theme.ink);
-    }
-    box(u,"import.line",x+22,y+h-65,w-44,1,theme.line);
-    button(u,"cancel","","取消",x+w-188,y+h-51,72,36,cancel,Soft);
-    button(u,"import.add","","添加",x+w-106,y+h-51,84,36,[this]{finishImport(true);},Primary);
 }
 void Sprig::renameAlbum(Ui& u){
     const float w=std::min(440.f,width-24),x=(width-w)/2;
@@ -588,14 +448,14 @@ void Sprig::dialog(Ui& u){
     if(modal==Modal::AlbumMenu){albumMenu(u);return;}
     u.rect("modal.bg").size(width,height).color(prefs.dark?rgb(0,.42f):rgb(0x142b20,.16f)).onClick(dismiss).focusable(false).onScroll([](auto&){}).build();
     if(modal==Modal::Date){calendar(u);return;}
-    if(modal==Modal::AddAlbum){addAlbumDialog(u);return;}
+    if(modal==Modal::ExcludeMany){confirmExclusion(u);return;}
     if(modal==Modal::RenameAlbum){renameAlbum(u);return;}
     if(modal==Modal::Exclusions){excludedFolders(u);return;}
     bool settings=modal==Modal::Settings, remove=modal==Modal::Remove;
     const float w=std::min(remove?454.f:410.f,width-20);
     auto lines=remove?wrapText(managedFolder.path,w-48,3):vector<string>{};
     const float extra=remove?8.f+20*lines.size():0;
-    const float h=settings?392:206+extra,x=(width-w)/2;
+    const float h=settings?434:206+extra,x=(width-w)/2;
     float y=(height-h)/2;
     u.rect("modal").position(x,y).size(w,h).radius(15).color(theme.surface).blockPointer().onScroll([](auto&){}).build();
     label(u,"modal.title",settings?"相册设置":remove?"移除相册「"+managedFolder.name+"」？":"保留未保存的修改？",x+24,y+12,w-75,42,18,theme.ink,650);
@@ -604,14 +464,22 @@ void Sprig::dialog(Ui& u){
         auto toggle=[&](const string& id,const string& text,float top,bool& v){
             label(u,id+"l",text,x+24,y+top,210,35);
             u.rect(id).position(x+w-67,y+top+6).size(42,23).radius(12).color(v?theme.primary:theme.track)
-                .onClick([this,&v]{v=!v;saveSettings();}).build();
+                .accessibleName(text).onClick([this,&v]{
+                    v=!v;
+                    if(&v==&prefs.sidebarTree){
+                        if(v) library.reveal(root);
+                        revealRoot=true;
+                    }
+                    saveSettings();
+                }).build();
             box(u,id+"k",x+w-64+(v?19:0),y+top+9,17,17,white,9);
         };
         toggle("names","显示文件名",62,prefs.showNames);
         const string note=prefs.order.key==SortKey::Name?"（按时间排序时）":"";
         toggle("group","智能日期分组"+note,104,prefs.grouped);
         toggle("timeline","显示时间轴"+note,146,prefs.timeline);
-        y+=42;
+        toggle("sidebarTree","侧栏文件树",188,prefs.sidebarTree);
+        y+=84;
         label(u,"size.pref","缩略图 "+to_string(prefs.tile)+" px  ·  每行 "+to_string(columns)+" 张",x+24,y+147,w-142,34);
         button(u,"default","","恢复默认",x+w-106,y+147,82,34,[this]{prefs.setTile(Preferences::tileDefault);saveSettings();},Soft);
         box(u,"modal.rule",x+24,y+200,w-48,1,theme.line);

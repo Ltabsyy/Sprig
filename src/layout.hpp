@@ -40,6 +40,24 @@ struct GridSize {
     }
 };
 
+// Folder covers and photos share one scroll area, but only photos participate
+// in date groups and in the viewer's next/previous order.
+struct FolderGrid {
+    static constexpr float gap=12, caption=36;
+    int columns=1;
+    float width=0, cover=0, pitch=0, height=0;
+
+    static FolderGrid fit(float room,int tile,int count) {
+        if(!count) return {};
+        const float target=std::clamp(float(tile),148.f,222.f);
+        const int columns=std::max(1,int(std::round((room+gap)/(target+gap))));
+        const float width=(room+gap)/columns-gap;
+        const float cover=std::round(width*.62f);
+        const float pitch=cover+caption+gap;
+        return {columns,width,cover,pitch,8+((count+columns-1)/columns)*pitch};
+    }
+};
+
 // Store row boundaries, not per-image rectangles. A viewport needs one
 // binary search, followed by a forward walk over only the visible rows.
 struct Layout {
@@ -48,7 +66,7 @@ struct Layout {
     std::vector<Row> rows;
     std::vector<Day> days;
     std::vector<Tick> ticks;
-    float height = 0, trackHeight = 0;
+    float height = 0, leading = 0, trackHeight = 0;
 
     // A continuous grid without a timeline only needs dates when the user
     // opens the calendar. Keep the index until the next layout rebuild.
@@ -64,11 +82,11 @@ struct Layout {
 
     void build(const std::vector<Photo>& photos, GridSize size, bool groupDates,
                float viewportHeight, bool captions = false, bool byDate = true,
-               float timelineHeight = -1) {
+               float timelineHeight = -1, float folderHeight = 0) {
         rows.clear();
         days.clear();
         ticks.clear();
-        height = 0;
+        height = leading = folderHeight;
         const int columns = std::max(1, size.columns);
         tileSize = size.side;
         gap = size.gap;
@@ -105,6 +123,8 @@ struct Layout {
         if (trackHeight > 0 && total) makeTicks(total);
     }
 
+    float folderFraction() const { return height>0 ? leading/height : 0; }
+
     int rowAt(float scrollY) const {
         if (rows.empty()) return -1;
         const auto end = std::upper_bound(rows.begin(), rows.end(), scrollY,
@@ -130,6 +150,7 @@ struct Layout {
     }
     AlbumPosition positionAt(const std::vector<Photo>& photos, float scroll) const {
         if (scroll <= 0) return {};
+        if (scroll < leading) return {-1,0,scroll/leading};
         const int index = firstAt(scroll);
         if (index < 0 || index >= int(photos.size())) return {};
         const float y = yFor(index, false);
@@ -138,7 +159,8 @@ struct Layout {
         return {index, photos[index].pathKey(), offset};
     }
     float scrollFor(const std::vector<Photo>& photos, AlbumPosition& position) const {
-        if (position.index < 0 || photos.empty()) return 0;
+        if (position.index < 0) return std::max(0.f,position.offset)*leading;
+        if (photos.empty()) return 0;
         // Most restores are a single lookup. Locate the photo again only if
         // the index changed, falling back to its old rank if it disappeared.
         int index = std::min(position.index, int(photos.size())-1);
@@ -215,6 +237,7 @@ private:
     void makeTicks(int total) {
         // Years take precedence over months, then individual days. Positions
         // use image rank rather than calendar duration or group geometry.
+        const float start = trackHeight*folderFraction();
         auto unpad = [](std::string_view s) {
             if (s.size() == 2 && s.front() == '0') s.remove_prefix(1);
             return std::string(s);
@@ -228,7 +251,7 @@ private:
                 const bool month = date.substr(0, 7) != last.substr(0, 7);
                 last = date;
                 if (tier != (year ? 0 : month ? 1 : 2)) continue;
-                const float y = float(double(trackHeight) * group.first / total);
+                const float y = start + float(double(trackHeight-start) * group.first / total);
                 const auto next = std::lower_bound(ticks.begin(), ticks.end(), y,
                     [](const Tick& tick, float value){ return tick.y < value; });
                 if ((next != ticks.end() && next->y - y < 32) ||

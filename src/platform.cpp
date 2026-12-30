@@ -11,6 +11,7 @@
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <filesystem>
+#include <exception>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -70,16 +71,6 @@ std::string picturesFolder(){
     return {};
 #endif
 }
-bool openFolder(const std::string& path){
-    std::error_code ec;
-    const auto dir=fs::u8path(path);
-    if(!dir.is_absolute() || !fs::is_directory(dir,ec)) return false;
-#ifdef _WIN32
-    return reinterpret_cast<std::intptr_t>(ShellExecuteW(nullptr,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32;
-#else
-    return eui::platform::openUrl(path);
-#endif
-}
 std::vector<std::string> arguments(int argc,char** argv){
     std::vector<std::string> result;
 #ifdef _WIN32
@@ -134,6 +125,29 @@ std::string humanSize(std::uint64_t bytes){
 }
 static GLFWwindow* window=nullptr;
 static bool (*mayClose)()=nullptr;
+bool openFolder(const std::string& path){
+    if(path.empty() || path.find('\0')!=std::string::npos) return false;
+    fs::path dir;
+    try {dir=fs::u8path(path);}
+    catch(const std::exception&){return false;}
+    std::error_code ec;
+    if(!dir.is_absolute() || !fs::is_directory(dir,ec)) return false;
+#ifdef _WIN32
+    // EUI's Windows URL launcher uses the ANSI shell API. Pass the directory
+    // directly to the wide shell API so spaces and non-ASCII names survive.
+    dir.make_preferred();
+    SHELLEXECUTEINFOW request{};
+    request.cbSize=sizeof(request);
+    request.fMask=SEE_MASK_FLAG_NO_UI;
+    request.hwnd=window?glfwGetWin32Window(window):nullptr;
+    request.lpVerb=L"open";
+    request.lpFile=dir.c_str();
+    request.nShow=SW_SHOWNORMAL;
+    return ShellExecuteExW(&request)!=FALSE;
+#else
+    return eui::platform::openUrl(dir.u8string());
+#endif
+}
 float scaleFactor(){
     float x=1,y=1;
     if(window) glfwGetWindowContentScale(window,&x,&y);

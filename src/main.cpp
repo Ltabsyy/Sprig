@@ -8,7 +8,11 @@ int eui_app_run();
 namespace {
 std::unique_ptr<sprig::Sprig> album;
 sprig::Options opts;
+#ifdef SPRIG_WINDOW_TEST
+int result=1; // An interrupted window probe must not report success.
+#else
 int result=0;
+#endif
 }
 namespace app {
 const DslAppConfig& dslAppConfig(){
@@ -85,7 +89,7 @@ double now(){
 Sprig::Sprig(Options o):options(std::move(o)),library(options.profile,app::requestUpdate),images(options.profile){
     loadSettings();
     if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
-    importFolders(std::move(options.folders));
+    library.addBatch(std::move(options.folders));
     receive(options.files);
     options.files.clear();
     if(active>=0) tab().info=options.properties;
@@ -111,12 +115,21 @@ void Sprig::changeOrder(Order value){
     saveSettings();
 }
 void Sprig::notice(string s){ message=std::move(s); expires=now()+3.5; app::requestUpdate(); }
-void Sprig::browse(int id,bool fav){
-    if(id==root && fav==favorites && query.empty()){
+void Sprig::browse(int id,bool fav,bool keepQuery){
+    pathMenu={};
+    if(id==root && fav==favorites && (keepQuery || query.empty())){
         if(viewing) backToAlbum();
         return;
     }
-    viewing=false; images.show({}); root=id; favorites=fav; query.clear();
+    if(viewing) backToAlbum();
+    root=id;
+    favorites=fav;
+    if(!keepQuery) query.clear();
+    ancestors.clear();
+    for(auto f=library.folder(root); f && f->parent; f=library.folder(f->parent))
+        ancestors.push_back(f->parent);
+    if(prefs.sidebarTree && !ancestors.empty()) library.reveal(root);
+    revealRoot=root!=0;
     applyFilter();
 }
 void Sprig::backToAlbum(){
@@ -137,11 +150,6 @@ void Sprig::pick(bool folder){
     if(r.selected()) receive(r.paths);
     else if(r.status==eui::platform::FileDialogStatus::Failed) notice("系统选择器不可用，可以直接拖入文件或文件夹。");
 }
-void Sprig::importFolders(vector<string> folders){
-    // Snapshot automation cannot interact with the folder choice dialog.
-    if(options.snapshot.empty()) library.inspect(std::move(folders));
-    else library.addBatch(std::move(folders),Subfolders::Include);
-}
 void Sprig::receive(const vector<string>& paths){
     vector<string> folders;
     for(const auto& path:paths){
@@ -151,30 +159,57 @@ void Sprig::receive(const vector<string>& paths){
         if(!ec && fs::is_regular_file(file,ec)) open({file.u8string()});
         else notice("无法访问所选路径");
     }
-    importFolders(std::move(folders));
-}
-void Sprig::finishImport(bool accept){
-    if(modal!=Modal::AddAlbum || library.choices.empty()) return;
-    auto& batch=library.choices.front();
-    if(accept && applyRemaining){
-        library.addBatch(std::move(batch),importMode);
-        batch.clear();
-    }else{
-        if(accept) library.add(std::move(batch.front()),importMode);
-        batch.erase(batch.begin());
-    }
-    if(batch.empty()) library.choices.pop_front();
-    modal=Modal::None;
-    app::requestUpdate();
+    library.addBatch(std::move(folders));
 }
 void Sprig::dismissDialog(){
-    if(modal==Modal::AddAlbum) finishImport(false);
-    else {modal=Modal::None;after={};}
+    modal=Modal::None;
+    after={};
+}
+void Sprig::syncExclusions(std::uint64_t previous){
+    pathMenu={};
+    flash.clear();
+    // Detach the old strip immediately, keeping the current pixels and edits.
+    // A distinct shared selection is queried only once on the index thread.
+    vector<std::shared_ptr<const Library::View>> pending;
+    for(auto& t:tabs){
+        if(!t.origin) continue;
+        const int id=t.origin->album;
+        const auto* folder=library.folder(id);
+        // A later exclusion may have superseded a queued reply. Only skip
+        // unaffected tabs if they still have a usable list.
+        if(t.list && folder && library.folder(folder->source)->exclusionRevision<=previous) continue;
+        t.list.reset();
+        t.index=-1;
+        t.galleryOffset=0;
+        if(id && !folder){
+            if(std::find(library.forgotten.begin(),library.forgotten.end(),id)!=library.forgotten.end())
+                t.origin.reset();
+            continue;
+        }
+        if(std::find(pending.begin(),pending.end(),t.origin)!=pending.end()) continue;
+        pending.push_back(t.origin);
+        library.refreshGallery(*t.origin,[this,origin=t.origin](Library::PhotoList rows){
+            if(!rows) return;
+            for(auto& tab:tabs) if(tab.origin==origin){
+                auto it=std::find_if(rows->begin(),rows->end(),[&](const Photo& p){return p.path==tab.path;});
+                if(it==rows->end()) continue;
+                tab.list=rows;
+                tab.index=int(it-rows->begin());
+            }
+        });
+    }
 }
 void Sprig::open(Tab item){
+    if(item.list && item.list==library.snapshot()){
+        const auto* folder=library.folder(root);
+        for(auto& t:tabs) if(t.list==item.list && t.origin){item.origin=t.origin;break;}
+        if(!item.origin) item.origin=std::make_shared<Library::View>(
+            Library::View{root,favorites,folder && folder->aggregate(),query,prefs.order});
+    }
     for(int i=0;i<int(tabs.size());i++) if(tabs[i].path==item.path){
         if(item.list){
             tabs[i].list=item.list;
+            tabs[i].origin=item.origin;
             tabs[i].index=item.index;
             tabs[i].galleryOffset=0;
         }
@@ -248,16 +283,11 @@ void Sprig::key(const eui::KeyEvent& e){
     if((k==K::Escape || k==K::F11) && e.action==core::KeyAction::Repeat) return;
     if(modal!=Modal::None){
         if(k==K::Escape) dismissDialog();
-        else if(modal==Modal::AddAlbum && e.action==core::KeyAction::Press){
-            if(k==K::Enter) finishImport(true);
-            if(k==K::Up || k==K::Down){
-                const int step=k==K::Up?2:1;
-                importMode=Subfolders((int(importMode)+step)%3);
-            }
-        }
         app::requestUpdate(); return;
     }
-    if(!ctrl && k==K::F11){
+    if(k==K::Escape && pathMenu.open){
+        pathMenu={};
+    }else if(!ctrl && k==K::F11){
         fullscreen(!frame.fullscreen());
     }else if(ctrl){
         if(k==K::B && !frame.fullscreen()) toggleSide();

@@ -106,7 +106,7 @@ void trim(std::string& value) {
     value.erase(value.find_last_not_of(spaces) + 1);
 }
 
-enum class Op { Add, Inspect, Scope, Collapse, Exclude, SetAlbumName, Remove, Refresh, Pause, Favorite, Filter };
+enum class Op { Add, Scope, Collapse, Reveal, Exclude, ExcludeChildren, RestoreAll, SetAlbumName, Remove, Refresh, Pause, Favorite, Filter, Gallery };
 struct Request {
     Op op;
     std::string value;
@@ -114,8 +114,10 @@ struct Request {
     bool flag = false;
     std::uint64_t serial = 0;
     Order order;
-    Subfolders mode = Subfolders::Include;
     std::vector<std::string> paths;
+    std::vector<int> children;
+    Library::ReceiveList receive;
+    bool aggregate=false;
 };
 } // namespace
 
@@ -138,11 +140,13 @@ struct Library::Worker {
         std::unique_ptr<Favorites> favorites;
         std::vector<bool> applyToggle; // One reply per click, in request order.
         std::vector<int> forgotten;
-        std::deque<std::vector<std::string>> choices;
+        std::vector<std::pair<ReceiveList,PhotoList>> galleries;
+        std::shared_ptr<const Cards> cards;
+        std::uint64_t exclusionRevision = 0;
         std::string notice;
         std::uint64_t serial = 0;
         int added = 0, scanned = 0;
-        bool busy = false, paused = false, discovering = false;
+        bool busy = false, paused = false;
     };
     std::unique_ptr<Snapshot> pending;
 
@@ -155,7 +159,11 @@ struct Library::Worker {
     PathIndex roots;
     std::unordered_map<int, PathIndex> directories; // private to each top-level album
     std::deque<int> queued;
-    std::deque<Discovery> discoveries;
+    std::shared_ptr<const Cards> cards = std::make_shared<Cards>();
+    std::uint64_t exclusionRevision = 0;
+    std::unordered_set<int> staleCovers;
+    std::unordered_map<int, Card> matches;
+    bool cardsDirty = false;
     std::unordered_map<int, Watch> watches;
     std::optional<Scan> scan;
     Clock::time_point lastProgress, lastResults;
@@ -195,15 +203,20 @@ struct Library::Worker {
         cv.notify_one();
         return true;
     }
-    void publish(std::string notice = {}, int added = 0, std::vector<std::string> choices = {},
-                 std::optional<bool> favoriteResult = {}) {
+    void publish(std::string notice = {}, int added = 0,
+                 std::optional<bool> favoriteResult = {}, ReceiveList receive = {}, PhotoList rows = {}) {
         if (treeDirty) rebuildTree();
+        if (cardsDirty) buildCards();
         {
             std::lock_guard lock(mutex);
             if (!pending) pending = std::make_unique<Snapshot>();
             pending->rows = visible;
             pending->serial = filter.serial;
             pending->tree = tree;
+            pending->cards = cards;
+            if (pending->exclusionRevision!=exclusionRevision) pending->galleries.clear();
+            pending->exclusionRevision = exclusionRevision;
+            if (receive) pending->galleries.emplace_back(std::move(receive),std::move(rows));
             if (refreshedFavorites) {
                 // A rescan or removal already accounts for all earlier toggles.
                 pending->favorites = std::move(refreshedFavorites);
@@ -212,14 +225,11 @@ struct Library::Worker {
             if (favoriteResult.has_value()) pending->applyToggle.push_back(*favoriteResult);
             pending->forgotten.insert(pending->forgotten.end(), forgotten.begin(), forgotten.end());
             forgotten.clear();
-            pending->busy = scan || !queued.empty() || !discoveries.empty();
+            pending->busy = scan || !queued.empty();
             pending->paused = paused;
-            pending->discovering = !discoveries.empty();
-            pending->scanned = pending->discovering ? discoveries.front().checked
-                : completedPhotos + (scan ? scan->scanned : 0);
+            pending->scanned = completedPhotos + (scan ? scan->scanned : 0);
             if (!notice.empty()) pending->notice = std::move(notice);
             if (added) pending->added = added;
-            if (!choices.empty()) pending->choices.push_back(std::move(choices));
         }
         if (wake) wake();
     }
@@ -271,6 +281,10 @@ struct Library::Worker {
             CREATE TEMP VIEW visible_members AS SELECT album,photo FROM album_photos
                 WHERE hidden=0 AND album NOT IN (SELECT id FROM suppressed);
         )sql");
+        const bool firstTreeLayout = [&]{
+            Statement version(db, "PRAGMA user_version");
+            return version.next() && version.number(0)==0;
+        }();
         Statement list(db, "SELECT id,path,name,mode,parent,scope,collapsed,excluded,"
                            "(SELECT COUNT(*) FROM album_photos WHERE album=id AND hidden=0),"
                            "(SELECT COUNT(*) FROM album_photos WHERE album=id AND hidden=1) FROM albums ORDER BY id");
@@ -283,6 +297,24 @@ struct Library::Worker {
             f.excluded = list.number(7) != 0;
             f.direct = int(list.number(8));
             f.hidden = int(list.number(9));
+            if (f.parent && f.direct) staleCovers.insert(f.id);
+        }
+        if (firstTreeLayout) {
+            // Retain the effective view, even if a later scan changes the direct count.
+            // Match the generated label against the actual path, never split an alias.
+            exec("BEGIN IMMEDIATE");
+            Statement save(db, "UPDATE albums SET name=?,scope=? WHERE id=?");
+            for (auto& [id,f] : folders) {
+                const bool automatic = f.scope < 0;
+                if (automatic) f.scope = int(!f.direct);
+                if (f.depth > 1) {
+                    auto relative = fs::u8path(f.path).lexically_relative(fs::u8path(folders.at(f.source).path)).generic_u8string();
+                    std::replace(relative.begin(), relative.end(), '/', '-');
+                    if (f.name == relative) f.name = f.defaultName;
+                }
+                if (automatic || f.depth>1) save.run(f.name, f.scope, id);
+            }
+            exec("PRAGMA user_version=1; COMMIT");
         }
         readFavorites();
         reload();
@@ -301,64 +333,85 @@ struct Library::Worker {
     }
     void reload() {
         if (!dirty || filter.serial != requestedFilter) return;
-        const auto order = filter.order;
-        const bool gallery = !filter.flag && filter.value.empty();
+        cardsDirty = true;
+        matches.clear();
+        if (auto rows = selectPhotos(filter)) {
+            visible = std::move(rows);
+            dirty = false;
+        }
+    }
+    PhotoList selectPhotos(const Request& selection) {
+        const bool grid = selection.op==Op::Filter;
+        const auto active = folders.find(selection.id);
+        if (!grid && selection.id && (active==folders.end() || !tree->index.count(selection.id))) return {};
+        const bool sameScope = active==folders.end() || grid || active->second.aggregate()==selection.aggregate;
+        const auto order = selection.order;
+        const bool gallery = !selection.flag && selection.value.empty();
         // A tab can keep a previous album alive. Reuse its exact ordering
         // until the index changes, without keeping any closed tabs in memory.
-        if (gallery) {
+        if (gallery && sameScope) {
             galleries.erase(std::remove_if(galleries.begin(), galleries.end(),
                 [](const Gallery& g){ return g.rows.expired(); }), galleries.end());
             for (const auto& g : galleries) {
-                if (g.album != filter.id || g.order.key != order.key || g.order.ascending != order.ascending) continue;
-                if (auto rows = g.rows.lock()) {
-                    visible = std::move(rows);
-                    dirty = false;
-                    return;
-                }
+                if (g.album != selection.id || g.order.key != order.key || g.order.ascending != order.ascending) continue;
+                if (auto rows = g.rows.lock()) return rows;
             }
         }
-        const auto active = folders.find(filter.id);
-        const bool subtree = active != folders.end() && active->second.mode == Subfolders::Tree && active->second.aggregate();
+        const bool subtree = active != folders.end() && active->second.mode == Subfolders::Tree &&
+            (grid ? active->second.aggregate() : selection.aggregate);
+        const bool findChildren = grid && active != folders.end() && !subtree && !gallery;
+        const bool recursive = subtree || findChildren;
         std::string sql;
-        if (subtree) sql = branch;
+        if (recursive) sql = branch;
         sql += "SELECT path,day,modified,bytes,";
-        sql += filter.id ? "album" : "MIN(album)";
+        sql += selection.id ? "album" : "MIN(album)";
         sql += " FROM photos p JOIN visible_members m ON m.photo=p.id WHERE 1 ";
-        if (filter.id) sql += subtree ? "AND album IN (SELECT id FROM branch) " : "AND album=?1 ";
-        if (filter.flag) sql += "AND favorite=1 ";
-        if (!filter.value.empty())
+        if (selection.id) sql += recursive ? "AND album IN (SELECT id FROM branch) " : "AND album=?1 ";
+        if (selection.flag) sql += "AND favorite=1 ";
+        if (!selection.value.empty())
             sql += "AND (instr(day,?2)>0 OR instr(lower(replace(path,'\\','/')),lower(?2))>0 "
                 "OR album IN (WITH RECURSIVE named(id) AS ("
                 "SELECT id FROM albums WHERE instr(lower(replace(name,'\\','/')),lower(?2))>0 "
                 "UNION SELECT a.id FROM albums a JOIN named ON a.parent=named.id) SELECT id FROM named)) ";
         // Both keys identify the same photo. Let SQLite group via the smaller
         // starred index in Favorites, or by membership in All Photos.
-        if (!filter.id) sql += filter.flag ? "GROUP BY p.id " : "GROUP BY m.photo ";
+        if (!selection.id) sql += selection.flag ? "GROUP BY p.id " : "GROUP BY m.photo ";
         if (order.key == SortKey::Modified)
             sql += order.ascending ? "ORDER BY modified ASC,path DESC" : "ORDER BY modified DESC,path";
         Statement q(db, sql.c_str());
-        if (filter.id) q.bind(1, filter.id);
-        if (!filter.value.empty()) q.bind(2, filter.value);
+        if (selection.id) q.bind(1, selection.id);
+        if (!selection.value.empty()) q.bind(2, selection.value);
         auto rows = std::make_shared<Photos>();
         if (gallery) {
             if (active != folders.end()) rows->reserve(subtree ? active->second.total : active->second.direct);
             else if (visible) rows->reserve(visible->size());
         }
         while (q.next()) {
-            if (filter.serial != requestedFilter) return;
+            if (grid && selection.serial != requestedFilter) return {};
             auto path = q.text(0);
+            const int album = int(q.number(4));
+            if (findChildren && album != selection.id) {
+                // The left tree remains unfiltered. The card represents matching
+                // photos under the first child, including deeper descendants.
+                int child = album;
+                while (folders.at(child).parent != selection.id) child = folders.at(child).parent;
+                auto& hit = matches[child];
+                hit.id = child;
+                ++hit.count;
+                consider(hit.cover, path, q.number(2), q.number(3));
+                continue;
+            }
             auto name = path.substr(path.find_last_of("/\\") + 1);
             rows->push_back({std::move(path), std::move(name), q.text(1), q.number(2),
-                std::uint64_t(q.number(3)), int(q.number(4))});
+                std::uint64_t(q.number(3)), album});
         }
         if (order.key == SortKey::Name) {
             std::sort(rows->begin(), rows->end(), nameLess<Photo>);
             if (!order.ascending) std::reverse(rows->begin(), rows->end());
         }
-        if (filter.serial != requestedFilter) return;
-        visible = std::move(rows);
-        if (gallery) galleries.push_back({filter.id, order, visible});
-        dirty = false;
+        if (grid && selection.serial != requestedFilter) return {};
+        if (gallery && sameScope) galleries.push_back({selection.id, order, rows});
+        return rows;
     }
     void schedule(int id) {
         if (std::find(queued.begin(), queued.end(), id) == queued.end()) queued.push_back(id);
@@ -376,7 +429,7 @@ struct Library::Worker {
         if (parent) {
             const auto& p = folders.at(parent);
             f.source = p.source;
-            if (p.parent) f.defaultName = p.defaultName + "-" + f.defaultName;
+            f.depth = p.depth + 1;
         }
         return f;
     }
@@ -392,65 +445,100 @@ struct Library::Worker {
         treeDirty = true;
         return folders.emplace(id, std::move(f)).first->second;
     }
+    static bool newer(const std::shared_ptr<const Photo>& current, const std::string& path, std::int64_t ms) {
+        return !current || ms > current->modified || (ms == current->modified && path < current->path);
+    }
+    static void consider(std::shared_ptr<const Photo>& cover, const std::string& path,
+                         std::int64_t ms, std::uint64_t bytes) {
+        if (newer(cover, path, ms)) cover = std::make_shared<Photo>(Photo{path, {}, {}, ms, bytes});
+    }
+    void refreshCovers() {
+        if (staleCovers.empty()) return;
+        // Seek by membership first. A global modification-time scan for every
+        // small album becomes quadratic when a library has many directories.
+        Statement last(db, "SELECT path,modified,bytes FROM album_photos m CROSS JOIN photos p ON p.id=m.photo "
+                           "WHERE album=? AND hidden=0 ORDER BY modified DESC,path LIMIT 1");
+        for (int id : staleCovers) {
+            auto it = folders.find(id);
+            if (it==folders.end() || !it->second.parent) continue;
+            auto& cover = it->second.cover;
+            cover.reset();
+            last.bind(1,id);
+            while (last.next()) consider(cover,last.text(0),last.number(1),last.number(2));
+        }
+        staleCovers.clear();
+    }
+    void buildCards() {
+        cardsDirty = false;
+        auto list = std::make_shared<Cards>();
+        if (filter.id && tree && tree->index.count(filter.id) && !folders.at(filter.id).aggregate()) {
+            if (auto it = tree->children.find(filter.id); it != tree->children.end()) {
+                for (int id : it->second) {
+                    const auto& f = tree->albums[tree->index.at(id)];
+                    if (filter.value.empty() && !filter.flag) list->push_back({id, f.total, f.cover});
+                    else if (auto hit = matches.find(id); hit != matches.end()) list->push_back(hit->second);
+                }
+            }
+        }
+        cards = std::move(list);
+    }
     void rebuildTree() {
+        refreshCovers();
         auto result = std::make_shared<Tree>();
-        std::unordered_map<int, std::vector<int>> children;
-        // Parents always precede their children in insertion order. Aggregate
-        // counts from the leaves upwards without asking SQLite once per node.
-        for (auto& pair : folders) {
-            auto& f = pair.second;
+        auto& children = result->children;
+        for (auto& [id,f] : folders) {
             f.total = f.direct;
             f.indexed = f.direct + f.hidden;
             f.nodes = 1;
             f.descendants = 0;
             f.offline = folders.at(f.source).offline;
-            children[f.parent].push_back(f.id);
         }
+        // Owners keep only their own cover. Aggregate counts and references to
+        // descendant covers on the immutable snapshot, never duplicating pixels.
         for (auto it = folders.rbegin(); it != folders.rend(); ++it) {
             auto& f = it->second;
-            if (f.parent) {
-                auto& parent = folders.at(f.parent);
-                parent.indexed += f.indexed;
-                parent.nodes += f.nodes;
-                if (f.excluded || !f.total) continue;
-                parent.total += f.total;
-                parent.descendants += f.descendants+1;
-            }
+            if (!f.parent) continue;
+            auto& parent = folders.at(f.parent);
+            parent.indexed += f.indexed;
+            parent.nodes += f.nodes;
+            if (f.excluded || !f.total) continue;
+            parent.total += f.total;
+            parent.descendants += f.descendants+1;
         }
-        // Keep the user's root order and sort siblings by folder name.
         std::vector<int> stack;
-        auto push = [&](int id) {
-            auto it = children.find(id);
-            if (it == children.end()) return;
-            auto& list = it->second;
-            if (id) std::sort(list.begin(), list.end(), [&](int a, int b) {
-                return nameLess(folders.at(a), folders.at(b));
-            });
-            stack.insert(stack.end(), list.rbegin(), list.rend());
-        };
-        push(0);
+        for (auto it=folders.rbegin();it!=folders.rend();++it) {
+            const auto& f=it->second;
+            if (!f.parent) stack.push_back(f.id);
+            else if (f.excluded) result->exclusions.push_back(f);
+            else if (f.total) children[f.parent].push_back(f.id);
+        }
+        std::size_t foldedUntil = 0;
         while (!stack.empty()) {
             const auto& f = folders.at(stack.back());
             stack.pop_back();
-            if (f.excluded) {
-                result->exclusions.push_back(f);
-                continue;
+            const auto pos = result->albums.size();
+            if (!f.parent) result->roots.push_back(pos);
+            if (pos >= foldedUntil) {
+                result->sidebar.push_back(pos);
+                if (f.collapsed) foldedUntil = pos + f.descendants + 1;
             }
-            if (f.parent && !f.total) {
-                // Its last nonempty child was excluded. Keep the parent in
-                // the index for restoration without leaving an empty row.
-                push(f.id);
-                continue;
-            }
-            // One indentation level, even for very deep physical paths.
-            if (!f.parent || (f.direct && !folders.at(f.source).collapsed))
-                result->sidebar.push_back(result->albums.size());
-            result->index.emplace(f.id, result->albums.size());
+            result->index.emplace(f.id, pos);
             result->albums.push_back(f);
-            push(f.id);
+            if (!f.descendants) continue;
+            auto& list = children.at(f.id);
+            std::sort(list.begin(), list.end(), [&](int a, int b) {
+                return nameLess(folders.at(a), folders.at(b));
+            });
+            stack.insert(stack.end(), list.rbegin(), list.rend());
+        }
+        for (auto it=result->albums.rbegin();it!=result->albums.rend();++it) {
+            if (!it->parent || !it->cover) continue;
+            auto& parent = result->albums[result->index.at(it->parent)];
+            if (newer(parent.cover,it->cover->path,it->cover->modified)) parent.cover=it->cover;
         }
         tree = std::move(result);
         treeDirty = false;
+        cardsDirty = true;
     }
     template<class Value>
     void updateAlbum(const char* sql, int id, const Value& value) {
@@ -465,11 +553,11 @@ struct Library::Worker {
         f.name = display;
         if (!filter.value.empty()) dirty = true;
     }
-    int insertAlbum(std::string path, Subfolders mode, int parent = 0) {
-        auto f = makeFolder(std::move(path), mode, parent);
+    int insertAlbum(std::string path, int parent = 0) {
+        auto f = makeFolder(std::move(path), Subfolders::Tree, parent);
         f.name = f.defaultName;
-        Statement q(db, "INSERT INTO albums(path,name,mode,source,parent) VALUES(?,?,?,NULLIF(?,0),NULLIF(?,0))");
-        q.run(f.path, f.name, int(mode), f.source, parent);
+        Statement q(db, "INSERT INTO albums(path,name,mode,source,parent,scope,collapsed) VALUES(?,?,?,NULLIF(?,0),NULLIF(?,0),0,1)");
+        q.run(f.path, f.name, int(f.mode), f.source, parent);
         const int id = int(sqlite3_last_insert_rowid(db));
         registerFolder(id, std::move(f));
         return id;
@@ -486,66 +574,121 @@ struct Library::Worker {
         }
         int id = albumIds.at(dir);
         for (auto it = missing.rbegin(); it != missing.rend(); ++it)
-            id = insertAlbum(it->u8string(), Subfolders::Tree, id);
+            id = insertAlbum(it->u8string(), id);
         return id;
     }
     void stopScan(int id) {
         if (scan && scan->id == id) scan.reset();
         watches.erase(id);
     }
+    // A current merged album can acquire a tree without changing photo ids.
+    // Move memberships in place, so the last-link deletion trigger never fires.
+    void makeTree(Folder& f, bool aggregate) {
+        exec("BEGIN IMMEDIATE");
+        Statement files(db,"SELECT p.path,m.photo FROM album_photos m CROSS JOIN photos p ON p.id=m.photo "
+                           "WHERE m.album=? AND m.photo>? ORDER BY m.photo LIMIT 512");
+        Statement move(db,"UPDATE album_photos SET album=?,hidden=0 WHERE album=? AND photo=?");
+        const auto root = fs::u8path(f.path);
+        std::int64_t after=0;
+        std::vector<std::pair<std::int64_t,int>> moves;
+        f.direct+=f.hidden;
+        // Finish each read cursor before changing its table. Advancing by
+        // photo ID bounds the temporary storage even for very large albums.
+        for (;;) {
+            files.bind(1,f.id);
+            files.bind(2,after);
+            moves.clear();
+            int n=0;
+            while (files.next()) {
+                ++n;
+                after=files.number(1);
+                const auto dir=fs::u8path(files.text(0)).parent_path();
+                if (dir!=root) moves.emplace_back(after,ensureNode(f.id,dir));
+            }
+            for (auto [photo,id] : moves) {
+                const auto count=move.run(id,f.id,photo);
+                folders.at(id).direct+=count;
+                f.direct-=count;
+                staleCovers.insert(id);
+            }
+            if (n<512) break;
+        }
+        f.hidden=0;
+        f.mode=Subfolders::Tree;
+        f.scope=int(aggregate);
+        Statement(db,"UPDATE albums SET mode=?,scope=? WHERE id=?").run(int(f.mode),f.scope,f.id);
+        exec("COMMIT");
+        treeDirty=true;
+        invalidateGalleries();
+    }
     void setScope(Folder& f, bool include) {
-        const int id = f.id;
-        if (f.mode == Subfolders::Tree) {
-            // An explicit choice must still replace the automatic (-1) default.
-            if (f.scope == int(include)) return;
-            updateAlbum("UPDATE albums SET scope=? WHERE id=?", id, include);
-            if (f.aggregate() != include) invalidateGalleries(filter.id == id);
-            f.scope = include;
+        if (f.aggregate()==include) return;
+        if (f.mode!=Subfolders::Tree) {
+            stopScan(f.id);
+            makeTree(f,include);
+            schedule(f.id);
             return;
         }
-        if (include == f.aggregate()) return;
-        stopScan(id);
-        exec("BEGIN IMMEDIATE");
-        const auto mode = include ? Subfolders::Include : Subfolders::Ignore;
-        updateAlbum("UPDATE albums SET mode=? WHERE id=?", id, int(mode));
-        f.mode = mode;
-        if (include) {
-            linkExisting(id);
-            f.hidden = 0;
-        } else {
-            // Keep out-of-scope memberships to retain stars on disconnected drives.
-            auto prefix = f.path;
-            const std::string sep(1, char(fs::path::preferred_separator));
-            if (prefix.back() != sep.front()) prefix += sep;
-            Statement hide(db, "UPDATE album_photos SET hidden=1 WHERE album=? AND photo IN "
-                               "(SELECT p.id FROM photos p JOIN album_photos m ON m.photo=p.id "
-                               "WHERE m.album=?1 AND instr(substr(p.path,length(?2)+1),?3)>0)");
-            f.hidden = hide.run(id, prefix, sep);
-            f.direct -= f.hidden;
-        }
-        exec("COMMIT");
-        invalidateGalleries();
-        schedule(id);
+        updateAlbum("UPDATE albums SET scope=? WHERE id=?", f.id, include);
+        f.scope = int(include);
+        galleries.erase(std::remove_if(galleries.begin(), galleries.end(),
+            [&](const Gallery& g){ return g.album==f.id; }), galleries.end());
+        if (filter.id == f.id) dirty = true;
     }
     void collapse(int id, bool value) {
         auto& f = folders.at(id);
-        if (f.parent || f.mode != Subfolders::Tree || f.collapsed == value) return;
+        if (f.mode != Subfolders::Tree || f.collapsed == value) return;
         updateAlbum("UPDATE albums SET collapsed=? WHERE id=?", id, value);
         f.collapsed = value;
     }
-    void exclude(Folder& f, bool value) {
-        if (!f.parent || f.excluded == value) return;
-        updateAlbum("UPDATE albums SET excluded=? WHERE id=?", f.id, value);
-        f.excluded = value;
-        if (value && filter.id && folders.at(filter.id).source == f.source &&
-            contains(fs::u8path(f.path), fs::u8path(folders.at(filter.id).path)))
-            filter.id = f.source;
-        // Interrupt an in-flight walk before it can enter an excluded folder.
-        if (!value || (scan && scan->id == f.source)) {
-            stopScan(f.source);
-            schedule(f.source);
+    void visibilityChanged(int source) {
+        // Global views and this source may have lost or gained members.
+        // Unrelated albums keep their cached order and any open filmstrips.
+        auto affected = [&](int id) {
+            auto it = folders.find(id);
+            return it == folders.end() || it->second.source == source;
+        };
+        galleries.erase(std::remove_if(galleries.begin(), galleries.end(),
+            [&](const Gallery& g){return affected(g.album);}), galleries.end());
+        if (affected(filter.id)) dirty = true;
+        ++exclusionRevision;
+        if (auto it=folders.find(source); it!=folders.end()) it->second.exclusionRevision=exclusionRevision;
+        treeDirty = true;
+    }
+    void exclusions(const Request& cmd) {
+        const auto& target = folders.at(cmd.id);
+        const int source = target.source;
+        const bool exclude = cmd.op == Op::ExcludeChildren || (cmd.op == Op::Exclude && cmd.flag);
+        std::vector<int> affected;
+        if (cmd.op==Op::Exclude) {
+            if (target.parent && target.excluded!=exclude) affected.push_back(cmd.id);
+        } else if (cmd.op==Op::RestoreAll) {
+            for (const auto& [id,f] : folders)
+                if (f.source==source && f.excluded) affected.push_back(id);
+        } else {
+            // Only affect the visible siblings confirmed by the user. New
+            // directories discovered while this request waits stay visible.
+            for (int id:cmd.children)
+                if (tree->index.count(id) && folders.at(id).parent==cmd.id) affected.push_back(id);
         }
-        invalidateGalleries();
+        if (affected.empty()) return;
+        exec("BEGIN IMMEDIATE");
+        Statement change(db,"UPDATE albums SET excluded=? WHERE id=?");
+        for (int id : affected) {
+            change.run(exclude,id);
+            folders.at(id).excluded=exclude;
+        }
+        exec("COMMIT");
+        if (exclude && filter.id) {
+            for (int id=filter.id;id;id=folders.at(id).parent)
+                if (folders.at(id).excluded) filter.id=folders.at(id).parent;
+        }
+        // Interrupt an in-flight walk before it can enter an excluded branch.
+        if (!exclude || (scan && scan->id == source)) {
+            stopScan(source);
+            schedule(source);
+        }
+        visibilityChanged(source);
     }
     void remove(int id) {
         if (folders.at(id).parent) return;
@@ -561,8 +704,7 @@ struct Library::Worker {
             folders.erase(album);
         }
         directories.erase(id);
-        treeDirty = true;
-        invalidateGalleries();
+        visibilityChanged(id);
     }
     fs::path checkedRoot(const std::string& path) {
         Error ec;
@@ -586,7 +728,7 @@ struct Library::Worker {
         if (prefix.back() != sep) prefix += sep;
         auto end = prefix;
         ++end.back(); // indexed binary range, including the separator
-        Statement files(db, "SELECT id,path FROM photos WHERE path>=? AND path<? ORDER BY path");
+        Statement files(db, "SELECT id,path,modified,bytes FROM photos WHERE path>=? AND path<? ORDER BY path");
         files.bind(1, prefix);
         files.bind(2, end);
         Statement link(db, "INSERT INTO album_photos(album,photo) VALUES(?,?) "
@@ -599,106 +741,58 @@ struct Library::Worker {
             auto file = files.text(1);
             const auto last = file.rfind(sep);
             if (last >= prefix.size()) {
-                if (root.mode == Subfolders::Ignore || file.find(dotDir,prefix.size()-1)!=std::string::npos)
+                if (file.find(dotDir,prefix.size()-1)!=std::string::npos)
                     continue;
-                if (root.mode == Subfolders::Tree && file.compare(0,last,previousDir)!=0) {
+                if (file.compare(0,last,previousDir)!=0) {
                     previousDir = file.substr(0,last);
                     owner = ensureNode(id,fs::u8path(previousDir));
                 }
             } else owner = id;
             if (link.run(owner, files.number(0))) {
-                ++folders.at(owner).direct;
+                auto& f=folders.at(owner);
+                ++f.direct;
+                if (f.parent) consider(f.cover,file,files.number(2),files.number(3));
                 linked = true;
             }
         }
         if (linked) invalidateGalleries();
     }
-    void add(const std::string& path, Subfolders mode) {
+    void add(const std::string& path) {
         auto root = checkedRoot(path);
         if (root.empty()) return;
         if (auto it = roots.find(root); it != roots.end())
             return publish("已添加为顶层相册 · " + folders.at(it->second).name, it->second);
         exec("BEGIN IMMEDIATE");
-        const int id = insertAlbum(root.u8string(), mode);
+        const int id = insertAlbum(root.u8string());
         linkExisting(id);
         exec("COMMIT");
         reload();
         publish({}, id);
     }
-    void startDiscovery(const std::vector<std::string>& paths) {
-        Discovery d;
-        std::set<fs::path, PathLess> seen;
-        for (auto i = paths.rbegin(); i != paths.rend(); ++i) {
-            auto dir = checkedRoot(*i);
-            if (!dir.empty() && seen.insert(dir).second) d.dirs.push_back(std::move(dir));
-        }
-        if (!d.dirs.empty()) discoveries.push_back(std::move(d));
-        publish();
-    }
-    void discover() {
-        auto& d = discoveries.front();
-        const auto start = Clock::now();
-        for (int n = 0; n < 1024 && Clock::now()-start < 30ms; ++n) {
-            Error ec;
-            if (d.current == fs::directory_iterator{}) {
-                if (d.dirs.empty()) {
-                    auto choices = std::move(d.found);
-                    const bool incomplete = d.incomplete;
-                    discoveries.pop_front();
-                    return publish(incomplete ? "部分文件夹无法读取，已跳过。" : "", 0, std::move(choices));
-                }
-                d.dir = std::move(d.dirs.back());
-                d.dirs.pop_back();
-                ++d.checked;
-                if (auto it = roots.find(d.dir); it != roots.end()) {
-                    publish("已添加为顶层相册 · " + folders.at(it->second).name, it->second);
-                    continue;
-                }
-                d.current = fs::directory_iterator(d.dir, ec);
-                if (ec) { d.incomplete = true; continue; }
-            }
-            if (d.current != fs::directory_iterator{}) {
-                if (!fs::is_regular_file(d.current->symlink_status(ec))) {
-                    FileStamp stamp{};
-                    const auto kind = classify(d.current->path(), stamp);
-                    if (kind == Kind::Directory && !contains(profile, d.current->path())) {
-                        d.found.push_back(d.dir.u8string());
-                        d.current = {};
-                        continue;
-                    }
-                    if (kind == Kind::Failed) d.incomplete = true;
-                }
-                d.current.increment(ec);
-                if (ec) d.incomplete = true;
-            }
-            if (d.current == fs::directory_iterator{} && !ec) add(d.dir.u8string(), Subfolders::Tree);
-        }
-        if (Clock::now()-d.progress > 150ms) {
-            d.progress = Clock::now();
-            publish();
-        }
-    }
     void handle(Request cmd) {
         // A filesystem refresh may have pruned the selected node while the
         // UI was posting a command. Never apply it to a different album.
-        if (cmd.id && !folders.count(cmd.id)) {
+        if (cmd.op!=Op::Gallery && cmd.id && !folders.count(cmd.id)) {
             if (cmd.op != Op::Filter) return publish();
             cmd.id = 0;
         }
         switch (cmd.op) {
         case Op::Add:
-            for (const auto& path : cmd.paths) add(path, cmd.mode);
+            for (const auto& path : cmd.paths) add(path);
             return;
-        case Op::Inspect:
-            return startDiscovery(cmd.paths);
         case Op::Scope:
             setScope(folders.at(cmd.id), cmd.flag);
             break;
         case Op::Collapse:
             collapse(cmd.id, cmd.flag);
             break;
+        case Op::Reveal:
+            for (int id=folders.at(cmd.id).parent;id;id=folders.at(id).parent) collapse(id,false);
+            break;
         case Op::Exclude:
-            exclude(folders.at(cmd.id), cmd.flag);
+        case Op::ExcludeChildren:
+        case Op::RestoreAll:
+            exclusions(cmd);
             break;
         case Op::SetAlbumName:
             setAlbumName(cmd.id, cmd.value);
@@ -721,8 +815,14 @@ struct Library::Worker {
                 dirty = true;
                 reload();
             }
-            return publish(changed ? "" : "请先将图片所在的文件夹添加到相册。", 0, {}, changed);
+            return publish(changed ? "" : "请先将图片所在的文件夹添加到相册。", 0, changed);
         }
+        case Op::Gallery:
+            if (cmd.serial==exclusionRevision) {
+                auto rows=selectPhotos(cmd);
+                publish({},0,{},std::move(cmd.receive),std::move(rows));
+            }
+            return;
         case Op::Filter:
             filter = std::move(cmd);
             dirty = true;
@@ -774,6 +874,7 @@ struct Library::Worker {
             for (const auto& old : s.previous) {
                 auto& owner = folders.at(old.second.owner);
                 owner.direct -= del.run(owner.id, old.first);
+                if (owner.cover && owner.cover->path==old.first) staleCovers.insert(owner.id);
             }
             if (s.mode == Subfolders::Tree) {
                 // Prune empty branches bottom up. Keep excluded nodes and
@@ -800,6 +901,7 @@ struct Library::Worker {
             treeDirty = true;
             invalidateGalleries(viewing(s.id));
         }
+        if (online && !s.incomplete && source.mode==Subfolders::Include) makeTree(source,true);
         const bool incomplete = s.incomplete && online;
         const bool force = queued.empty() || incomplete || (filter.id && viewing(s.id));
         completedPhotos += s.scanned;
@@ -817,14 +919,24 @@ struct Library::Worker {
         });
         if (!changes.empty()) {
             exec("BEGIN IMMEDIATE");
-            Statement upsert(db, "INSERT INTO photos(path,modified,bytes,day) VALUES(?,?,?,?) "
-                "ON CONFLICT(path) DO UPDATE SET modified=excluded.modified,bytes=excluded.bytes,day=excluded.day");
+            Statement insert(db, "INSERT INTO photos(path,modified,bytes,day) VALUES(?,?,?,?) ON CONFLICT(path) DO NOTHING");
+            Statement update(db, "UPDATE photos SET modified=?1,bytes=?2,day=?3 WHERE path=?4 AND (modified<>?1 OR bytes<>?2)");
             Statement link(db, "INSERT OR IGNORE INTO album_photos(album,photo) SELECT ?,id FROM photos WHERE path=?");
+            Statement owners(db, "SELECT album FROM album_photos WHERE photo=(SELECT id FROM photos WHERE path=?)");
             std::string_view previousDir;
             int currentOwner = s.id;
             for (const auto& [path, stamp] : changes) {
-                upsert.run(path, stamp.ms, stamp.bytes, localDay(stamp.ms));
-                if (stamp.owner) continue;
+                const auto day = localDay(stamp.ms);
+                // A new membership can also change an existing file. Refresh
+                // its other covers before linking it to this source.
+                if (stamp.owner || !insert.run(path, stamp.ms, stamp.bytes, day)) {
+                    if (update.run(stamp.ms, stamp.bytes, day, path)) {
+                        owners.bind(1,path);
+                        while (owners.next()) staleCovers.insert(int(owners.number(0)));
+                        treeDirty = true;
+                    }
+                    if (stamp.owner) continue;
+                }
                 if (s.mode == Subfolders::Tree) {
                     // Consecutive files from one directory share their album.
                     const std::string_view file = path;
@@ -834,7 +946,9 @@ struct Library::Worker {
                         previousDir = dir;
                     }
                 }
-                folders.at(currentOwner).direct += link.run(currentOwner, path);
+                auto& folder=folders.at(currentOwner);
+                folder.direct += link.run(currentOwner,path);
+                if (folder.parent) consider(folder.cover,path,stamp.ms,stamp.bytes);
                 treeDirty = true;
             }
             exec("COMMIT");
@@ -859,7 +973,7 @@ struct Library::Worker {
                 bool quit, timedOut = false;
                 {
                     std::unique_lock lock(mutex);
-                    if (paused || (!scan && queued.empty() && discoveries.empty())) {
+                    if (paused || (!scan && queued.empty())) {
                         auto changed = [&]{ return stop || !requests.empty(); };
                         if (paused || folders.empty()) cv.wait(lock, changed);
                         else timedOut = !cv.wait_for(lock, 1200ms, changed);
@@ -870,8 +984,7 @@ struct Library::Worker {
                 for (auto& cmd : batch) handle(std::move(cmd));
                 if (quit) break;
                 if (timedOut) monitor();
-                if (!paused && !discoveries.empty()) discover();
-                else if (!paused && (scan || !queued.empty())) tick();
+                if (!paused && (scan || !queued.empty())) tick();
             }
         } catch (const std::exception& error) {
             {
@@ -881,11 +994,10 @@ struct Library::Worker {
             }
             scan.reset();
             queued.clear();
-            discoveries.clear();
             // A failed transaction may have modified the working tree. Keep
             // the last complete snapshot until the database is opened again.
             if (!tree) tree = std::make_shared<Tree>();
-            treeDirty = false;
+            treeDirty = cardsDirty = false;
             forgotten.clear();
             publish(std::string("索引无法读写，请检查权限与磁盘空间并重启。") + error.what());
         }
@@ -913,7 +1025,10 @@ bool Library::poll() {
         visible_ = std::move(update->rows);
         ++revision;
     }
+    if (tree_ != update->tree) ++treeRevision;
     tree_ = std::move(update->tree);
+    exclusionRevision = update->exclusionRevision;
+    if (update->serial == worker_->requestedFilter) cards_ = std::move(update->cards);
     // Acknowledgements arrive in request order even if several wakeups merged.
     if (update->favorites) favorites_ = std::move(*update->favorites);
     for (bool apply : update->applyToggle) {
@@ -925,39 +1040,37 @@ bool Library::poll() {
     }
     if (stopped) pendingFavorites_.clear();
     forgotten = std::move(update->forgotten);
-    for (auto& batch : update->choices) choices.push_back(std::move(batch));
     message = std::move(update->notice);
     added = update->added;
+    for (auto& [receive,rows] : update->galleries) receive(std::move(rows));
     scanned = update->scanned;
     busy = update->busy;
     paused = update->paused;
-    discovering = update->discovering;
     return true;
 }
-void Library::inspect(std::vector<std::string> paths) {
-    if (paths.empty()) return;
-    Request cmd{Op::Inspect, {}};
-    cmd.paths = std::move(paths);
-    worker_->post(std::move(cmd));
+void Library::add(std::string path) {
+    if (!path.empty()) addBatch({std::move(path)});
 }
-void Library::add(std::string path, Subfolders mode) {
-    if (!path.empty()) addBatch({std::move(path)}, mode);
-}
-void Library::addBatch(std::vector<std::string> paths, Subfolders mode) {
+void Library::addBatch(std::vector<std::string> paths) {
     if (paths.empty()) return;
     Request cmd{Op::Add, {}};
     cmd.paths = std::move(paths);
-    cmd.mode = mode;
     worker_->post(std::move(cmd));
+}
+const std::vector<int>& Library::children(int id) const {
+    static const std::vector<int> empty;
+    const auto it = tree_->children.find(id);
+    return it == tree_->children.end() || !folder(id) ? empty : it->second;
 }
 const Folder* Library::folder(int id) const {
     const auto it = tree_->index.find(id);
     return it != tree_->index.end() ? &tree_->albums[it->second] : nullptr;
 }
 int Library::topLevel(const std::string& path) const {
-    const auto dir = fs::u8path(path);
-    for (const auto& folder : folders()) {
-        if (folder.parent) continue;
+    auto dir = fs::u8path(path).lexically_normal();
+    if (!dir.has_filename() && dir.has_relative_path()) dir = dir.parent_path();
+    for (auto index : roots()) {
+        const auto& folder = folders()[index];
         const auto root = fs::u8path(folder.path);
         if (!PathLess{}(root,dir) && !PathLess{}(dir,root)) return folder.id;
     }
@@ -973,6 +1086,14 @@ void Library::setScope(int id, bool include) { if (id > 0) worker_->post({Op::Sc
 void Library::collapse(int id, bool closed) {
     if (id > 0) worker_->post({Op::Collapse, {}, id, closed});
 }
+void Library::reveal(int id) { if (id > 0) worker_->post({Op::Reveal, {}, id}); }
+void Library::excludeChildren(int id) {
+    if (children(id).empty()) return;
+    Request cmd{Op::ExcludeChildren, {}, id};
+    cmd.children=children(id);
+    worker_->post(std::move(cmd));
+}
+void Library::restoreAll(int id) { if (id > 0) worker_->post({Op::RestoreAll, {}, id}); }
 void Library::exclude(int id, bool excluded) { if (id > 0) worker_->post({Op::Exclude, {}, id, excluded}); }
 void Library::setAlbumName(int id, std::string name) {
     if (id <= 0) return;
@@ -989,6 +1110,14 @@ bool Library::isFavorite(const std::string& path) const {
 }
 void Library::favorite(const std::string& path) {
     if (worker_->post({Op::Favorite, path})) pendingFavorites_.push_back(path);
+}
+void Library::refreshGallery(View view, ReceiveList receive) {
+    trim(view.query);
+    std::replace(view.query.begin(), view.query.end(), '\\', '/');
+    Request cmd{Op::Gallery, std::move(view.query), view.album, view.favorites, exclusionRevision, view.order};
+    cmd.aggregate=view.aggregate;
+    cmd.receive=std::move(receive);
+    worker_->post(std::move(cmd));
 }
 void Library::filter(int root, bool favorites, std::string query, Order order) {
     trim(query);

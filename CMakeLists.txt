@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
-project(Sprig VERSION 0.9.4 LANGUAGES C CXX)
+project(Sprig VERSION 0.9.5 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -38,6 +38,10 @@ set_property(GLOBAL PROPERTY EUI_NEO_APP_ICON_RESOURCE "")
 include(CTest)
 # Only codec.cpp differs between the native and portable decoder builds.
 add_library(sprig_pixels OBJECT src/exif.cpp src/resample.cpp src/editor.cpp)
+if(MSVC)
+    # Keep the hot thumbnail filter optimized even in the small binary build.
+    set_property(SOURCE src/resample.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:MinSizeRel>:/O2>")
+endif()
 target_include_directories(sprig_pixels PUBLIC src)
 add_library(sprig_core STATIC src/library.cpp src/profile.cpp src/codec.cpp)
 target_link_libraries(sprig_core PUBLIC sprig_pixels Threads::Threads PRIVATE eui::neo png_static)
@@ -57,7 +61,7 @@ target_link_libraries(sprig_icon PRIVATE sprig_core png_static)
 target_include_directories(sprig_icon PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # The window probe uses the production UI. Only main.cpp contains test hooks.
 set(SPRIG_UI_SOURCES src/platform.cpp src/frame.cpp src/images.cpp src/sampler.cpp
-    src/ui.cpp src/album_menu.cpp src/album.cpp src/viewer.cpp src/edit_ui.cpp)
+    src/ui.cpp src/sidebar_tree.cpp src/album_menu.cpp src/album_navigation.cpp src/album.cpp src/viewer.cpp src/edit_ui.cpp)
 add_library(sprig_ui OBJECT ${SPRIG_UI_SOURCES})
 target_include_directories(sprig_ui PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated" assets)
 target_compile_definitions(sprig_ui PUBLIC EUI_APP_RUNNER_LIBRARY GLFW_INCLUDE_NONE)
@@ -109,7 +113,7 @@ if(BUILD_TESTING)
         target_compile_definitions(window_test PRIVATE SPRIG_WINDOW_TEST)
         add_test(NAME window COMMAND window_test --profile "${CMAKE_CURRENT_BINARY_DIR}/test-profile"
             --folder "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-        set_tests_properties(window PROPERTIES TIMEOUT 35)
+        set_tests_properties(window PROPERTIES TIMEOUT 90)
     endif()
     foreach(name library profile exif codec layout)
         add_executable(${name}_test tests/${name}_test.cpp)

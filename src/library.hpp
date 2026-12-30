@@ -26,20 +26,24 @@ struct Photo {
     }
 };
 
+// Existing collection policies in library.sqlite. New albums always use Tree.
 enum class Subfolders { Include, Ignore, Tree };
 
 struct Folder {
     int id = 0;
     std::string path, name, defaultName;
-    Subfolders mode = Subfolders::Include;
+    Subfolders mode = Subfolders::Tree;
+    int depth = 0;
     int parent = 0, source = 0; // source owns the only scanner for this tree
     int direct = 0, total = 0, descendants = 0;
     int hidden = 0; // out-of-scope links kept when a merged album becomes local
     int indexed = 0, nodes = 1; // counts include excluded branches for removal
-    int scope = -1; // automatic until the user chooses local (0) or subtree (1)
-    bool offline = false, collapsed = false, excluded = false;
+    int scope = 0; // local (0) or subtree (1)
+    std::shared_ptr<const Photo> cover; // newest visible photo in this branch
+    bool offline = false, collapsed = true, excluded = false;
+    std::uint64_t exclusionRevision = 0; // Last change under this top-level source.
     bool aggregate() const {
-        return mode == Subfolders::Tree ? (scope < 0 ? !direct : scope != 0) : mode == Subfolders::Include;
+        return mode == Subfolders::Tree ? scope != 0 : mode == Subfolders::Include;
     }
     std::string folderName() const;
 };
@@ -51,15 +55,15 @@ public:
     explicit Library(const std::string& profile, std::function<void()> wake = {});
     ~Library();
     bool poll();
-    // Inspect a batch on the index thread. Leaf folders are added directly.
-    void inspect(std::vector<std::string> paths);
-    std::deque<std::vector<std::string>> choices;
-    void add(std::string path, Subfolders mode = Subfolders::Include);
-    void addBatch(std::vector<std::string> paths, Subfolders mode);
+    void add(std::string path);
+    void addBatch(std::vector<std::string> paths);
     void setScope(int id, bool includeChildren);
     void collapse(int id, bool collapsed);
+    void reveal(int id);
     void exclude(int id, bool excluded);
-    void setAlbumName(int id, std::string name); // empty restores the relative default
+    void excludeChildren(int parent);
+    void restoreAll(int source);
+    void setAlbumName(int id, std::string name); // empty restores the folder name
     void remove(int id); // index only
     void refresh(int id = 0);
     void pause(bool hold);
@@ -67,6 +71,16 @@ public:
     bool isFavorite(const std::string& path) const;
     void favorite(const std::string& path);
     void filter(int root, bool favorites, std::string query, Order order = {});
+    struct View {
+        int album;
+        bool favorites, aggregate;
+        std::string query;
+        Order order;
+    };
+    using PhotoList = std::shared_ptr<const std::vector<Photo>>;
+    using ReceiveList = std::function<void(PhotoList)>;
+    // Rebuild an open tab's original selection without changing the grid.
+    void refreshGallery(View view, ReceiveList receive);
 
     const std::vector<Photo>& photos() const { return *visible_; }
     std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }
@@ -74,14 +88,22 @@ public:
     const std::vector<Folder>& folders() const { return tree_->albums; }
     const std::vector<Folder>& exclusions() const { return tree_->exclusions; }
     const std::vector<std::size_t>& sidebar() const { return tree_->sidebar; }
+    const std::vector<std::size_t>& roots() const { return tree_->roots; }
+    const std::vector<int>& children(int id) const;
+    struct Card {
+        int id = 0, count = 0;
+        std::shared_ptr<const Photo> cover;
+    };
+    const std::vector<Card>& cards() const { return *cards_; }
     const Folder* folder(int id) const;
     int topLevel(const std::string& path) const;
     bool inBranch(int id, int ancestor) const;
-    bool ready = false, busy = false, paused = false, discovering = false;
+    bool ready = false, busy = false, paused = false;
     int scanned = 0;
     std::string message; // notification for this poll only
     int added = 0;       // added or already indexed root ID for this poll only
     std::vector<int> forgotten; // drop scroll positions only for deleted nodes
+    std::uint64_t treeRevision = 0, exclusionRevision = 0;
     std::uint64_t revision = 0; // new rows or completion of a requested filter
 
 private:
@@ -91,9 +113,12 @@ private:
     using Photos = std::vector<Photo>;
     std::uint64_t appliedFilter_ = 0;
     std::shared_ptr<const Photos> visible_ = std::make_shared<Photos>();
+    using Cards = std::vector<Card>;
+    std::shared_ptr<const Cards> cards_ = std::make_shared<Cards>();
     struct Tree {
         std::vector<Folder> albums, exclusions;
-        std::vector<std::size_t> sidebar;
+        std::vector<std::size_t> sidebar, roots;
+        std::unordered_map<int,std::vector<int>> children;
         std::unordered_map<int,std::size_t> index;
     };
     std::shared_ptr<const Tree> tree_ = std::make_shared<Tree>();

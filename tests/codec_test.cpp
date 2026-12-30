@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -39,6 +40,29 @@ static void testDecoderLifetime(const std::string& path) {
 #endif
     });
     for (auto& worker : workers) worker.join();
+}
+
+static void testTransfer() {
+    // Compare every possible two-row gray average against the reference
+    // sRGB curve, including the dark tones where the curve is steepest.
+    constexpr int n=256*256;
+    std::vector<unsigned char> pixels(n*2*4,255);
+    for(int i=0;i<n;++i){
+        pixels[4*i]=static_cast<unsigned char>(i/256);
+        pixels[4*(i+n)]=static_cast<unsigned char>(i%256);
+    }
+    auto result=resample(n,2,n,1,[&](int y){return pixels.data()+y*n*4;});
+    assert(result);
+    auto linear=[](int c){
+        const double s=c/255.;
+        return s<=.04045?s/12.92:std::pow((s+.055)/1.055,2.4);
+    };
+    for(int i=0;i<n;++i){
+        const double v=(linear(i/256)+linear(i%256))*.5;
+        const double s=v<=.0031308?12.92*v:1.055*std::pow(v,1./2.4)-.055;
+        assert(std::abs(result.rgba[4*i]-std::lround(255*s))<=1);
+        if(i/256==i%256) assert(result.rgba[4*i]==i/256);
+    }
 }
 
 static void testFiltering(const fs::path& path) {
@@ -158,6 +182,7 @@ static void testAnimation(const fs::path& file) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     testEditor();
+    testTransfer();
     const auto dir = fs::temp_directory_path() / fs::u8path("sprig-图像-" + std::to_string(std::random_device{}()));
     assert(fs::create_directory(dir));
     const auto path = dir / fs::u8path("枝头.png");

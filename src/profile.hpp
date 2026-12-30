@@ -14,7 +14,7 @@ struct Order {
 };
 
 struct AlbumPosition {
-    int index = -1; // -1 keeps the top pinned even when new photos arrive.
+    int index = -1; // -1 uses the folder grid fraction. A zero offset pins its top.
     std::uint64_t pathKey = 0;
     float offset = 0; // Fraction of a tile row, negative in its heading or gap.
 };
@@ -25,7 +25,7 @@ struct Preferences {
     int railWidth = railDefault;
     int tile = tileDefault;
     bool grouped = false, timeline = false, collapsed = false;
-    bool dark = false, showNames = false;
+    bool dark = false, showNames = false, sidebarTree = false;
     Order order;
     void setTile(int size);
     AlbumPosition& position(int root, bool favorites);

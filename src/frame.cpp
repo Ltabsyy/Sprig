@@ -174,7 +174,8 @@ int hitTest(HWND window,const WindowFrame& frame,POINT p){
             if(right<=(3-i)*WindowFrame::buttonWidth) return buttons[i];
     }
     if(y>=WindowFrame::barHeight || frame.modal ||
-       frame.side.contains(x,y) || frame.controls.contains(x,y)) return HTCLIENT;
+       frame.side.contains(x,y) || frame.controls.contains(x,y) ||
+       frame.sortTools.contains(x,y) || frame.zoomTools.contains(x,y)) return HTCLIENT;
     return HTCAPTION;
 }
 

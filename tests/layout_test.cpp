@@ -179,4 +179,21 @@ int main() {
     assert(layout.yFor(3)==54 && layout.firstAt(51)==0 && layout.firstAt(52)==3);
     layout.build(photos,{3,32,2},true,135,false,true);
     assert(layout.headerHeight==32 && layout.yFor(0,false)==32 && layout.yFor(2)==0 && layout.yFor(3)==66);
+
+    // Virtualized folder rows are before the first date. Their height must
+    // not affect photo indices, including in a directory with no local files.
+    assert(sprig::FolderGrid::fit(868,198,4).columns==sprig::GridSize::fit(868,198,1.25f).columns);
+    auto covers=sprig::FolderGrid::fit(460,160,10);
+    assert(covers.columns==3 && covers.height==8+4*covers.pitch);
+    layout.build(photos,{3,120,4},true,300,false,true,250,covers.height);
+    assert(layout.yFor(0)==covers.height && layout.days.front().first==0);
+    assert(layout.ticks.front().y>0 && layout.ticks.back().y<250);
+    auto inside=layout.positionAt(photos,covers.height*.57f);
+    assert(std::abs(layout.scrollFor(photos,inside)-covers.height*.57f)<.01f);
+    auto date=layout.positionAt(photos,layout.yFor(0)+18);
+    assert(std::abs(layout.scrollFor(photos,date)-covers.height-18)<.01f);
+    layout.build({},{3,120,4},true,300,false,true,250,covers.height);
+    assert(layout.height==covers.height && layout.rowAt(0)<0 && layout.ticks.empty());
+    assert(std::abs(layout.scrollFor({},inside)-covers.height*.57f)<.01f);
+    assert(sprig::FolderGrid::fit(840,320,0).height==0);
 }

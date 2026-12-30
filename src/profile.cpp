@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 namespace sprig {
@@ -35,11 +36,21 @@ bool Preferences::load(const fs::path& folder) {
     next.railWidth = std::clamp(next.railWidth, railMin, railMax);
     next.order.key = name ? SortKey::Name : SortKey::Modified;
     // A damaged trailing position must not make the display settings unreadable.
-    int album, sort;
-    AlbumPosition p;
-    while (in >> album >> sort >> p.index >> p.pathKey >> p.offset) {
-        if (album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
-            next.positions[{album,sort}] = p;
+    std::string line;
+    while (std::getline(in,line)) {
+        std::istringstream row(line);
+        if (line.compare(0,12,"sidebarTree ")==0) {
+            std::string key;
+            bool enabled;
+            if (row >> key >> enabled) next.sidebarTree = enabled;
+            continue;
+        }
+        int album, sort;
+        AlbumPosition p;
+        if (row >> album >> sort >> p.index >> p.pathKey >> p.offset) {
+            if (album>=-1 && sort>=0 && sort<4 && p.offset>=-1 && p.offset<=1 &&
+                (p.index>=0 || (p.index==-1 && p.offset>0))) next.positions[{album,sort}] = p;
+        }
     }
     *this = std::move(next);
     return true;
@@ -54,9 +65,10 @@ bool Preferences::save(const fs::path& folder) const {
     std::ofstream out(temp);
     out << tile << ' ' << grouped << ' ' << timeline << ' ' << collapsed << ' ' << railWidth << '\n'
         << dark << ' ' << showNames << ' ' << (order.key==SortKey::Name) << ' ' << order.ascending << '\n';
+    out << "sidebarTree " << sidebarTree << '\n';
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
     for (const auto& [key,p] : positions) {
-        if (p.index < 0) continue;
+        if (p.index < 0 && p.offset <= 0) continue;
         out << key.first << ' ' << key.second << ' ' << p.index << ' ' << p.pathKey << ' ' << p.offset << '\n';
     }
     out.close();

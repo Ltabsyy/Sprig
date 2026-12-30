@@ -102,18 +102,6 @@ inline std::string localDay(std::int64_t ms) {
     return buf;
 }
 
-// Only inspect the first level to decide whether to prompt. The normal
-// scanner discovers all tree nodes in the same pass as their photos.
-struct Discovery {
-    std::vector<fs::path> dirs;
-    fs::path dir;
-    fs::directory_iterator current;
-    std::vector<std::string> found;
-    bool incomplete = false;
-    int checked = 0;
-    Clock::time_point progress = Clock::now();
-};
-
 // Keep directory monitoring bounded even when a user imports an entire disk.
 // Windows can watch the whole tree with a single kernel notification. Elsewhere
 // poll directory mtimes. Also use polling if the tree contains our own profile,

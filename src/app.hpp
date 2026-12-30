@@ -42,6 +42,7 @@ inline Palette theme=lightPalette;
 using Align = eui::HorizontalAlign;
 void box(Ui&,const string&,float x,float y,float w,float h,Color c,float r=0);
 float measure(const string& text,float size,int weight=400);
+string albumLabel(const string& text,float width,int weight,float size=14);
 vector<string> wrapText(const string& text,float width,std::size_t limit=0);
 void label(Ui&,const string&,const string&,float x,float y,float w,float h,float size=14,Color c=theme.ink,int weight=400,Align align=Align::Left);
 void artwork(Ui&,const string&,const string& svg,float x,float y,float size,Color tint=white);
@@ -59,6 +60,7 @@ struct Tab {
     string path;
     std::shared_ptr<const vector<Photo>> list;
     int index=-1, turns=0;
+    std::shared_ptr<const Library::View> origin;
     float zoom=1, dx=0, dy=0;
     bool info=false;
     double previewUntil=0;
@@ -71,7 +73,7 @@ struct Options {
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };
-enum class Modal { None, Settings, AddAlbum, AlbumMenu, RenameAlbum, Exclusions, Remove, Unsaved, Date };
+enum class Modal { None, Settings, AlbumMenu, RenameAlbum, Exclusions, ExcludeMany, Remove, Unsaved, Date };
 enum class Tool { Move, Crop, Pen, Mosaic };
 struct Crop {
     float x=0,y=0,w=0,h=0;
@@ -84,7 +86,7 @@ struct WindowFrame {
         bool contains(float px,float py) const {return px>=x && px<x+w && py>=y && py<y+h;}
     };
     static constexpr float buttonWidth=46, buttonHeight=38, barHeight=60;
-    Area side, controls;
+    Area side, controls, sortTools, zoomTools;
     bool modal=false;
     void* native=nullptr;
     int hot=0, pressed=0;
@@ -108,19 +110,28 @@ struct Sprig {
     explicit Sprig(Options);
     ~Sprig();
     void compose(Ui&,const eui::Screen&);
-    void sidebar(Ui&,bool revealAlbum);
+    void sidebar(Ui&);
+    void albumList(Ui&);
     void sidebarSplitter(Ui&);
     void hover(const string& id,bool over);
     void hint(Ui&,const string& source,const string& text);
     void showHint(Ui&,const string& text,float center,float top,float bottom,bool beside=false);
-    void addAlbumDialog(Ui&);
-    void finishImport(bool accept);
+    void showAlbumMenu(int id,float x,float y);
+    void confirmExclusion(Ui&);
     void dismissDialog();
     void albumMenu(Ui&);
     void renameAlbum(Ui&);
     void excludedFolders(Ui&);
     void dialog(Ui&);
+    float albumPadding() const {return width-rail<660?16.f:26.f;}
+    float timelineWidth() const;
     void album(Ui&);
+    void albumTitleBar(Ui&,float margin,bool showTools);
+    void folderPath(Ui&,float x,float room);
+    void folderMenu(Ui&,float margin);
+    struct GridHint {string text; float x=0,y=0,h=0;};
+    void folderCards(Ui&,const FolderGrid&,GridHint&,const std::function<void(const core::ScrollEvent&)>&);
+    void followMenu(int id,float minHeight=0);
     void albumBar(Ui&,float margin,float right,int first);
     void openCalendar();
     void calendar(Ui&);
@@ -140,12 +151,11 @@ struct Sprig {
     void toggleSide();
     void applyFilter();
     void changeOrder(Order value);
-    void browse(int root,bool favorites);
+    void browse(int id,bool favorites,bool keepQuery=false);
     void backToAlbum();
     AlbumPosition& albumPosition();
     void scrollTo(float y);
     void pick(bool folder);
-    void importFolders(vector<string> folders);
     void receive(const vector<string>& paths);
     void drop(const eui::FileDropEvent& event){
         if(modal==Modal::None) check([this,paths=event.paths]{receive(paths);});
@@ -153,6 +163,7 @@ struct Sprig {
     // EUI consumes drops on interactive nodes before the global handler.
     auto dropHandler(){return [this](const auto& e,const auto&){drop(e);};}
     void open(Tab tab);
+    void syncExclusions(std::uint64_t previous);
     void activate(int n);
     void closeTab(int n);
     void selectPhoto(int index);
@@ -183,24 +194,48 @@ struct Sprig {
         float origin=0, grab=0;
         double lastClick=0;
     } split;
+    struct {
+        vector<float> offsets;
+        std::uint64_t revision=0;
+        string hot;
+        float arrowX=0, natural=0;
+        bool expanded=false, menu=false;
+    } tree;
     bool viewing=false;
     int root=0;
     bool favorites=false, focusSearch=false;
     string query, message;
     double expires=0;
     Modal modal=Modal::None;
-    Subfolders importMode=Subfolders::Tree;
-    bool applyRemaining=false, revealRoot=false;
-    float albumMenuY=0, exclusionsScroll=0;
+    bool revealRoot=false;
+    vector<int> ancestors;
+    float albumMenuX=0, albumMenuY=0, exclusionsScroll=0;
     Folder managedFolder;
     string albumName;
-    bool focusAlbumName=false;
+    bool focusAlbumName=false, excludeSiblings=false;
     double hoverSince=0;
     Action after;
     Layout grid;
     int columns=1, jump=-1;
     std::uint64_t lastRevision=~std::uint64_t{0},filterRevision=0;
     AlbumPosition searchPosition;
+    struct PathMenu {
+        string hot;
+        int target=0;
+        float scroll=0, anchorX=0, minHeight=0;
+        bool open=false;
+        void preview(int id,float x){
+            if(target!=id) scroll=0;
+            open=true;
+            minHeight=0;
+            target=id;
+            anchorX=x;
+        }
+        void hover(const string& id,bool over){
+            if(over) hot=id;
+            else if(hot==id) hot.clear();
+        }
+    } pathMenu;
     float scroll=0,viewH=0;
     string datePrefix, hovered, flash;
     float dateScroll=0;

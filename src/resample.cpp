@@ -4,6 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace sprig {
 namespace {
@@ -13,25 +16,57 @@ double lanczos(double d) {
     return 3 * std::sin(x) * std::sin(x / 3) / (x * x);
 }
 
-const auto linear = [] {
-    std::array<float,256> values{};
-    for (int i = 0; i < 256; ++i) {
-        float s = i / 255.f;
-        values[i] = s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f, 2.4f);
+// The steepest slope of 8-bit sRGB is 12.92 * 255. A 1/4096 interval
+// therefore crosses at most one rounding boundary. Compare the original
+// linear value to that boundary instead of rounding it to the table grid.
+struct Transfer {
+    std::array<float,256> linear, threshold;
+    std::array<unsigned char,4096> base;
+    Transfer() {
+        for (int i = 0; i < 256; ++i) {
+            float s = i / 255.f;
+            linear[i] = s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f, 2.4f);
+        }
+        // Use the original float encoder to find the first value of each
+        // level. Inverting the half-step directly can round a few ULPs off.
+        for (int i = 0; i < 255; ++i) {
+            float lo = linear[i], hi = linear[i+1];
+            for (;;) {
+                const float v = (lo + hi) * .5f;
+                if (v == lo || v == hi) break;
+                const float s = v <= .0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.f / 2.4f) - .055f;
+                if (int(s * 255 + .5f) > i) hi = v;
+                else lo = v;
+            }
+            threshold[i] = hi;
+        }
+        threshold[255] = 2.f;
+        unsigned char level = 0;
+        for (std::size_t i = 0; i < base.size(); ++i) {
+            if (float(i) / base.size() >= threshold[level]) ++level;
+            base[i] = level;
+        }
     }
-    return values;
-}();
+};
+const Transfer transfer;
 
 unsigned char encode(float v) {
-    v = std::clamp(v, 0.f, 1.f);
-    float s = v <= .0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.f / 2.4f) - .055f;
-    return static_cast<unsigned char>(s * 255 + .5f);
+    if (v <= 0) return 0;
+    if (v >= 1) return 255;
+    const auto level = transfer.base[std::size_t(v * transfer.base.size())];
+    return static_cast<unsigned char>(level + (v >= transfer.threshold[level]));
 }
 
 struct Pixel {
-    float r, g, b, a;
-    void add(Pixel p, float w) {
-        r += p.r*w; g += p.g*w; b += p.b*w; a += p.a*w;
+    float rgba[4];
+    void add(const Pixel& p, float w) {
+#if defined(__SSE2__) || defined(_M_X64)
+        // Keep the same tap order as the scalar path, processing RGBA together.
+        const auto weighted = _mm_mul_ps(_mm_loadu_ps(p.rgba), _mm_set1_ps(w));
+        _mm_storeu_ps(rgba, _mm_add_ps(_mm_loadu_ps(rgba), weighted));
+#else
+        for (int i = 0; i < 4; ++i) rgba[i] += p.rgba[i]*w;
+#endif
     }
 };
 } // namespace
@@ -81,6 +116,7 @@ Bitmap resample(int width, int height, int outWidth, int outHeight, const ReadRo
     const LanczosAxis vertical(height, outHeight, 0, outHeight);
     // Keep only the rows covered by one vertical filter footprint.
     std::vector<Pixel> input(width), rows(std::size_t(vertical.widest)*outWidth), sums(outWidth);
+    const auto& linear = transfer.linear;
     auto line = [&](int y) { return rows.data() + std::size_t(y % vertical.widest)*outWidth; };
     int next = 0;
     for (int y = 0; y < outHeight; ++y) {
@@ -109,12 +145,13 @@ Bitmap resample(int width, int height, int outWidth, int outHeight, const ReadRo
             for (int x = 0; x < outWidth; ++x) sums[x].add(row[x], w);
         }
         auto dest = out.rgba.data() + std::size_t(y)*outWidth*4;
-        for (auto p : sums) {
-            dest[3] = static_cast<unsigned char>(std::clamp(p.a,0.f,1.f)*255 + .5f);
+        for (const auto& p : sums) {
+            const auto& [r,g,b,a] = p.rgba;
+            dest[3] = static_cast<unsigned char>(std::clamp(a,0.f,1.f)*255 + .5f);
             if (dest[3]) {
-                dest[0] = encode(p.r / p.a);
-                dest[1] = encode(p.g / p.a);
-                dest[2] = encode(p.b / p.a);
+                dest[0] = encode(r / a);
+                dest[1] = encode(g / a);
+                dest[2] = encode(b / a);
             }
             dest += 4;
         }

@@ -4,9 +4,6 @@
 /.vs/
 /CMakeUserPresets.json
 library-neo.sqlite*
-library.sqlite*
-settings.ini
-settings.ini.tmp-*
 neo.ini
 neo.ini.tmp-*
 thumbs-v1/

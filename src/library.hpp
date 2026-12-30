@@ -2,12 +2,10 @@
 #pragma once
 #include "profile.hpp"
 #include <cstdint>
-#include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace sprig {
@@ -16,6 +14,7 @@ struct Photo {
     std::string path, name, day; // UTF-8, native separators, local YYYY-MM-DD
     std::int64_t modified = 0;  // Unix milliseconds
     std::uint64_t bytes = 0;
+    bool favorite = false;
     int root = 0;
 
     // Stable across runs without copying file names into the settings file.
@@ -26,77 +25,77 @@ struct Photo {
     }
 };
 
-enum class Subfolders { Include, Ignore, Tree };
-
 struct Folder {
     int id = 0;
-    std::string path, name, defaultName;
-    Subfolders mode = Subfolders::Include;
-    int parent = 0, source = 0; // source owns the only scanner for this tree
-    int direct = 0, total = 0, descendants = 0;
-    int hidden = 0; // out-of-scope links kept when a merged album becomes local
-    int indexed = 0, nodes = 1; // counts include excluded branches for removal
-    int scope = -1; // automatic until the user chooses local (0) or subtree (1)
-    bool offline = false, collapsed = false, excluded = false;
-    bool aggregate() const {
-        return mode == Subfolders::Tree ? (scope < 0 ? !direct : scope != 0) : mode == Subfolders::Include;
-    }
+    std::string path, name; // name is the album's display name
+    bool offline = false;
+    bool hasChildren = false; // Visible child folders, while sidebar trees are enabled.
     std::string folderName() const;
 };
+
+// Relative paths use '/' within an album. The empty path denotes its root.
+struct FolderScope {
+    std::string path;
+    bool directOnly = false;
+    bool active() const { return directOnly || !path.empty(); }
+};
+struct AlbumFolder {
+    int direct = 0, total = 0;
+    Photo cover;
+    std::vector<std::string> children;
+};
+using AlbumFolders = std::map<std::string, AlbumFolder>;
 
 // All public methods run on the UI thread. wake() only signals the event loop
 // from the worker. poll() applies the newest snapshot and returns true on change.
 class Library {
 public:
-    explicit Library(const std::string& profile, std::function<void()> wake = {});
+    explicit Library(std::string profile, std::function<void()> wake = {},
+                     std::shared_ptr<const LegacyAlbum> legacy = {});
     ~Library();
     bool poll();
-    // Inspect a batch on the index thread. Leaf folders are added directly.
-    void inspect(std::vector<std::string> paths);
-    std::deque<std::vector<std::string>> choices;
-    void add(std::string path, Subfolders mode = Subfolders::Include);
-    void addBatch(std::vector<std::string> paths, Subfolders mode);
-    void setScope(int id, bool includeChildren);
-    void collapse(int id, bool collapsed);
-    void exclude(int id, bool excluded);
-    void setAlbumName(int id, std::string name); // empty restores the relative default
+    void add(std::string path);
+    void setAlbumName(int id, std::string name); // empty restores the folder name
+    // Rules use album-relative paths separated by '/'. Siblings includes the
+    // selected folder. Restoring an empty path clears this album's rules.
+    void exclude(int album, std::string relative, bool siblings = false);
+    void restore(int album, std::string relative);
+    const std::vector<std::string>& excluded(int album) const;
+    // A specific album applies only its own rules. Album 0 combines all
+    // albums and hides a photo only if every album containing it does.
+    bool isExcluded(const std::string& absolute, int album = 0) const;
     void remove(int id); // index only
     void refresh(int id = 0);
     void pause(bool hold);
-    // Membership is shared by the grid and every open navigation snapshot.
-    bool isFavorite(const std::string& path) const;
-    void favorite(const std::string& path);
-    void filter(int root, bool favorites, std::string query, Order order = {});
+    void favorite(std::string path); // toggle
+    void filter(int root, bool favorites, std::string query, Order order = {}, FolderScope scope = {});
+    // Unopened albums only need to know whether to show a disclosure button.
+    void trackBranches(bool enabled);
+    // Selected and expanded albums retain unfiltered directory snapshots.
+    // A tree is null before the first result and after unsubscribing.
+    void showTree(int root, bool show);
+    std::shared_ptr<const AlbumFolders> tree(int root) const;
 
     const std::vector<Photo>& photos() const { return *visible_; }
     std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }
-    // Preorder includes folded descendants. The sidebar only needs visible rows.
-    const std::vector<Folder>& folders() const { return tree_->albums; }
-    const std::vector<Folder>& exclusions() const { return tree_->exclusions; }
-    const std::vector<std::size_t>& sidebar() const { return tree_->sidebar; }
-    const Folder* folder(int id) const;
-    int topLevel(const std::string& path) const;
-    bool inBranch(int id, int ancestor) const;
-    bool ready = false, busy = false, paused = false, discovering = false;
+    const std::vector<Folder>& folders() const { return folders_; }
+    const AlbumFolders& directories() const { return *directories_; }
+    bool ready = false, busy = false, paused = false;
     int scanned = 0;
     std::string message; // notification for this poll only
     int added = 0;       // added or already indexed root ID for this poll only
-    std::vector<int> forgotten; // drop scroll positions only for deleted nodes
-    std::uint64_t revision = 0; // new rows or completion of a requested filter
+    std::uint64_t revision = 0; // changes only when photos() changes
+    std::uint64_t exclusionRevision = 0;
 
 private:
-    using Favorites = std::unordered_set<std::string>;
-    Favorites favorites_;
-    std::deque<std::string> pendingFavorites_;
     using Photos = std::vector<Photo>;
-    std::uint64_t appliedFilter_ = 0;
+    using Trees = std::map<int, std::shared_ptr<const AlbumFolders>>;
+    struct Exclusions;
+    std::shared_ptr<const Exclusions> exclusions_;
+    Trees trees_;
     std::shared_ptr<const Photos> visible_ = std::make_shared<Photos>();
-    struct Tree {
-        std::vector<Folder> albums, exclusions;
-        std::vector<std::size_t> sidebar;
-        std::unordered_map<int,std::size_t> index;
-    };
-    std::shared_ptr<const Tree> tree_ = std::make_shared<Tree>();
+    std::shared_ptr<const AlbumFolders> directories_ = std::make_shared<AlbumFolders>();
+    std::vector<Folder> folders_;
     struct Worker;
     std::unique_ptr<Worker> worker_;
 };

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include "platform.hpp"
-#include "components/input.h"
 #include <cmath>
+#include <ctime>
 
 namespace sprig {
 namespace {
@@ -63,7 +63,7 @@ string captionFor(const string& filename,float width,float size){
     // At very small sizes the beginning of every camera filename can be
     // identical. Keep the distinguishing frame number visible when possible.
     if(width>=108 || measure(filename,size)<=width) return filename;
-    auto stem=filename.substr(0,filename.rfind('.'));
+    const auto stem=filename.substr(0,filename.rfind('.'));
     if(measure(stem,size)<=width) return stem;
     const auto pos=stem.find_last_not_of("0123456789")+1;
     if(pos==stem.size()) return filename;
@@ -84,62 +84,10 @@ const string& thumbnailHeart(bool favorite){
     return favorite?filled:outline;
 }
 }
-void Sprig::albumBar(Ui& u,float margin,float right,int first){
-    const auto& photos=library.photos();
-    const auto total=int(photos.size());
-    const float available=right-margin;
-    const bool compact=available<620;
-    const bool byDate=prefs.order.key==SortKey::Modified;
-    const float bar=available>740?110:compact?52:74;
-    const float zoomX=right-bar-80;
-    static constexpr float range=Preferences::tileMax-Preferences::tileMin;
-    button(u,"less","minus","",zoomX,73,30,34,[this]{prefs.setTile(prefs.tile-16);saveSettings();});
-    slider(u,"zoom",zoomX+40,90,bar,(prefs.tile-Preferences::tileMin)/range,
-           [this](float v){prefs.setTile(Preferences::tileMin+int(std::round(v*range)));});
-    button(u,"more","plus","",right-30,73,30,34,[this]{prefs.setTile(prefs.tile+16);saveSettings();});
-
-    float x=zoomX-38;
-    button(u,"refresh","refresh","",x,73,34,34,[this]{images.retryFailed();library.refresh(root);});
-    if(!compact){
-        x-=38;
-        button(u,"captions","caption","",x,73,34,34,[this]{prefs.showNames=!prefs.showNames;saveSettings();},
-               prefs.showNames?Selected:Normal);
-        hint(u,"captions",prefs.showNames?"隐藏文件名":"显示文件名");
-    }
-    x-=compact?76:88;
-    button(u,"direction",prefs.order.ascending?"ascending":"descending",prefs.order.ascending?"升序":"降序",
-           x,73,74,34,[this]{changeOrder({prefs.order.key,!prefs.order.ascending});},Soft);
-    const float keyWidth=compact?76:106;
-    x-=keyWidth+5;
-    button(u,"sort",compact?"":byDate?"date":"name",byDate?"修改时间":"文件名",x,73,keyWidth,34,
-           [this]{changeOrder({prefs.order.key==SortKey::Modified?SortKey::Name:SortKey::Modified,prefs.order.ascending});},Soft);
-    hint(u,"refresh","刷新相册");
-    if(!grid.grouped && byDate && first>=0 && first<total){
-        bool full=x-margin>308;
-        float w=full?132.f:34.f;
-        x-=w+6;
-        button(u,"jump","date",full?photos[first].day:"",x,73,w,34,[this]{openCalendar();},Soft);
-    }
-    string title=favorites?"我的收藏":"所有照片";
-    if(const auto* f=library.folder(root)) title=f->name;
-    const float titleSpace=x-margin-10;
-    const float textSize=compact?19.f:23.f;
-    const string count=to_string(total)+" 张";
-    float countWidth=measure(count,13)+10;
-    bool showCount=library.revision>=filterRevision && titleSpace>countWidth+textSize*3.5f;
-    const float fullWidth=measure(title,textSize,700)+4;
-    float titleWidth=std::min(titleSpace-(showCount?countWidth:0),fullWidth);
-    label(u,"album",title,margin,65,titleWidth,48,textSize,theme.ink,700);
-    if(titleWidth<fullWidth){
-        u.rect("album.title").position(margin,65).size(titleWidth,48).color(clear)
-            .onFileDrop(dropHandler()).cursor(eui::CursorShape::Arrow).build();
-        hint(u,"album.title",title);
-    }
-    if(showCount) label(u,"total",count,margin+titleWidth+5,69,countWidth,45,13,theme.gray);
-}
 
 AlbumPosition& Sprig::albumPosition(){
-    return query.empty()?prefs.position(root,favorites):searchPosition;
+    if(!query.empty()) return searchPosition;
+    return scope.active()?folderPosition:prefs.position(root,favorites);
 }
 void Sprig::scrollTo(float y){
     if(library.revision<filterRevision || lastRevision!=library.revision) return;
@@ -148,21 +96,17 @@ void Sprig::scrollTo(float y){
     // window size or column count should not shift it a row at a time.
     albumPosition()=grid.positionAt(library.photos(),scroll);
 }
+float Sprig::timelineWidth() const{
+    if(!prefs.timeline || prefs.order.key!=SortKey::Modified || library.photos().empty()) return 0;
+    return width-rail<630?24.f:65.f;
+}
 void Sprig::album(Ui& u){
     const auto& photos=library.photos();
     const auto total=int(photos.size());
-    const float space=width-rail, pad=space<660?16.f:26.f;
-    float sw=std::min(space-frame.inset()-42,376.f);
-    float sx=std::min(rail+(space-sw)/2,width-frame.inset()-21-sw);
-    frame.controls={sx,14,sw,36};
-    components::input(u,"search").position(sx,frame.controls.y).size(sw,frame.controls.h).style(inputStyle())
-        .value(query).placeholder("搜索照片、相册或日期").accessibleName("搜索照片、相册或日期").inset(36).fontSize(17.5f)
-        .onChange([this](const string& s){query=s;applyFilter();}).build();
-    icon(u,"search.icon","search",sx+11,24,16,theme.gray);
-    if(query.empty()) label(u,"search.key","Ctrl F",sx+sw-55,14,44,36,12,theme.gray,400,Align::Right);
-    else button(u,"clear","close","",sx+sw-33,17,29,29,[this]{query.clear();applyFilter();});
-    if(focusSearch){u.requestFocus("search.hit");focusSearch=false;}
-    if(library.folders().empty() && !total && !favorites && query.empty()){
+    const float space=width-rail, pad=albumPadding();
+    const bool welcomePage=library.folders().empty() && !total && !favorites && query.empty();
+    albumTitleBar(u,rail+pad,!welcomePage);
+    if(welcomePage){
         if(library.ready) welcome(u,false);
         return;
     }
@@ -173,21 +117,24 @@ void Sprig::album(Ui& u){
         albumBar(u,margin,right,-1);
         return;
     }
-    const float timeW=prefs.timeline && byDate && total ? (space<630?24.f:65.f):0.f;
+    const float timeW=timelineWidth();
     const float room=right-margin-timeW;
     const auto sizing=GridSize::fit(room,prefs.tile,dpi);
+    const auto& folders=children(scope.path);
+    const auto cards=FolderGrid::fit(room,prefs.tile,scope.directOnly?int(folders.size()):0);
     const float top=group?114:123;
-    const float viewport=std::max(36.f,height-top);
-    const float track=timeW>0?std::max(12.f,viewport-50):0;
-    if(lastRevision!=library.revision || sizing.columns!=columns || grid.trackHeight!=track ||
-       viewH!=viewport || grid.tileSize!=sizing.side || grid.gap!=sizing.gap ||
-       grid.grouped!=group || grid.chronological!=byDate || (grid.captionHeight>0)!=prefs.showNames){
-        const bool photosChanged=lastRevision!=library.revision;
-        columns=sizing.columns; viewH=viewport; lastRevision=library.revision;
-        grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track);
+    viewH=std::max(36.f,height-top);
+    const float track=std::max(12.f,viewH-50);
+    if(lastRevision!=library.revision || sizing.columns!=columns || lastTile!=prefs.tile ||
+       prevH!=viewH || grid.tileSize!=sizing.side || grid.gap!=sizing.gap ||
+       grid.leading!=cards.height || grid.grouped!=group || grid.chronological!=byDate || (grid.captionHeight>0)!=prefs.showNames){
+        bool changed=lastRevision!=library.revision;
+        columns=sizing.columns; lastTile=prefs.tile; prevH=viewH; lastRevision=library.revision;
+        grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track,cards.height);
         scroll=grid.scrollFor(photos,albumPosition());
-        // A refreshed list can keep the same EUI pointer target.
-        if(!photosChanged) hovered.clear();
+        // Updating favorites keeps the same pointer target. EUI won't send
+        // another hover event until the pointer actually changes targets.
+        if(!changed) hovered.clear();
     }
     if(jump>=0){
         if(jump<total){
@@ -199,16 +146,16 @@ void Sprig::album(Ui& u){
     scroll=std::clamp(scroll,0.f,maxScroll);
     int first=grid.firstAt(scroll);
     albumBar(u,margin,right,first);
-    if(!total){
+    if(!total && !cards.height){
         label(u,"empty",library.busy?"正在查找照片…":!query.empty()?"没有找到匹配的照片":favorites?"点击照片上的爱心，添加到收藏":"这个文件夹里还没有可显示的照片",
               rail,top+viewH*.42f,space,40,16,theme.gray,400,Align::Center);
         return;
     }
     auto onWheel=[this](const core::ScrollEvent& e){
-        const auto delta=wheel(e,88);
+        auto delta=wheel(e,1);
         if(ctrlDown()){
-            if(delta) prefs.setTile(prefs.tile+(delta>0?12:-12));
-        } else {scrollTo(scroll-delta);hovered.clear();}
+            if(delta) changeTile(prefs.tile+(delta>0?12:-12));
+        } else {scrollTo(scroll-wheel(e,88));hovered.clear();}
     };
     const float side=sizing.side, caption=grid.captionHeight;
     const float pitch=columns>1?(room-side)/(columns-1):0.f;
@@ -218,8 +165,9 @@ void Sprig::album(Ui& u){
     const int edge=int(std::round(side*dpi));
     int firstTile=total,endTile=0;
     u.stack("grid").position(margin-4,top).size(room+8,viewH).clip()
-        .onFileDrop(dropHandler()).onScroll(onWheel).content([&]{
-        for(int i=grid.rowAt(scroll); i<int(grid.rows.size());++i){
+        .onFileDrop([this](auto& e,auto&){drop(e);}).onScroll(onWheel).content([&]{
+        if(cards.height>scroll) folderCards(u,cards,folders,onWheel);
+        for(int i=grid.rowAt(scroll); i>=0 && i<int(grid.rows.size());++i){
             const auto& row=grid.rows[i];
             float y=std::round((row.y-scroll+top)*dpi)/dpi-top;
             if(y>=viewH) break;
@@ -234,7 +182,7 @@ void Sprig::album(Ui& u){
                 icon(u,id+".down","down",tw+dw+16,y+(h-14)/2,14,theme.gray);
                 u.rect(id).position(4,y).size(tw+dw+30,h).color(clear).onScroll(onWheel)
                     .accessibleName(title+" "+detail+"，跳转到日期")
-                    .onClick([this]{openCalendar();}).build();
+                    .onClick([this]{datePrefix.clear();dateScroll=0;modal=Modal::Date;}).build();
                 continue;
             }
             if(y+side+caption<0) continue;
@@ -270,21 +218,21 @@ void Sprig::album(Ui& u){
                         .border(2,theme.green).color(clear).onTimer(.2f,[]{app::requestUpdate();}).build();
                 }
                 float hit=std::min(36.f,side*.42f);
-                const bool starred=library.isFavorite(p.path);
-                if(hovered==id || starred){
+                if(hovered==id || p.favorite){
                     const float size=std::min(23.f,hit*.88f),inset=(hit-size)/2;
-                    artwork(u,id+".heart",thumbnailHeart(starred),x+side-size-inset,y+inset,size,
+                    artwork(u,id+".heart",thumbnailHeart(p.favorite),x+side-size-inset,y+inset,size,
                             alpha(white,hovered==id?.96f:.84f));
                 }
                 u.rect(id).position(x,y).size(side,side+caption).color(clear).accessibleName(p.name).onScroll(onWheel)
-                    .onFileDrop(dropHandler())
+                    .onFileDrop([this](auto& e,auto&){drop(e);})
                     .onHover([this,id](bool over){hover(id,over);})
                     .onRelease([this,hit,index](auto& e,auto& b){
                         float px=float(e.x-b.x),py=float(e.y-b.y);
                         if(index>=int(library.photos().size()) || px<0||py<0||px>=b.width||py>=b.height||e.action!=eui::PointerAction::Release) return;
                         const auto& photo=library.photos()[index];
-                        if(px>b.width-hit*dpi && py<hit*dpi) library.favorite(photo.path);
-                        else open({photo.path,library.snapshot(),index});
+                        if(px>b.width-hit*dpi && py<hit*dpi){
+                            starEdits[photo.path]=!photo.favorite; library.favorite(photo.path);
+                        } else open({photo.path,library.snapshot(),index});
                     }).build();
             }
         }
@@ -300,10 +248,14 @@ void Sprig::album(Ui& u){
             if(timeW>40) label(u,id+".t",tick.label,x-59,y+tick.y-12,47,24,12,theme.gray,400,Align::Right);
         }
         float thumb=std::min(32.f,track);
-        float pos=scroll>=maxScroll && maxScroll>0?1:float(first)/total;
+        const float start=grid.folderFraction();
+        float pos=scroll<grid.leading?scroll/grid.height:start+(1-start)*float(first)/total;
+        if(scroll>=maxScroll && maxScroll>0) pos=1;
         box(u,"position",x-2,y+pos*(track-thumb),6,thumb,theme.green,3);
-        auto seek=[this,y,track,total,maxScroll](double py){
+        auto seek=[this,y,track,total,maxScroll,start](double py){
             float f=std::clamp((float(py)/dpi-y)/track,0.f,1.f);
+            if(f<start){scrollTo(f*grid.height);return;}
+            f=(f-start)/(1-start);
             scrollTo(f>=.995f?maxScroll:grid.yFor(std::min(total-1,int(f*total))));
         };
         u.rect("seek").position(right-timeW,top).size(timeW+14,viewH).color(clear)
@@ -319,20 +271,15 @@ void Sprig::album(Ui& u){
     }
     if(!tip.empty()) showHint(u,tip,tipX,tipY,tipY+caption);
 }
-void Sprig::openCalendar(){
-    datePrefix.clear();
-    dateScroll=0;
-    modal=Modal::Date;
-}
 void Sprig::calendar(Ui& u){
     float w=std::min(390.f,width-24),h=std::min(440.f,height-36),x=(width-w)/2,y=(height-h)/2;
     u.rect("date.bg").position(x,y).size(w,h).color(theme.surface).radius(16).blockPointer().build();
-    auto page=[this](const string& prefix){datePrefix=prefix;dateScroll=0;};
+    auto page=[this](string prefix){datePrefix=prefix;dateScroll=0;};
     if(!datePrefix.empty()) button(u,"date.back","left","",x+14,y+15,34,34,[this,page]{page(datePrefix.substr(0,datePrefix.size()==7?4:0));});
     label(u,"date.title",datePrefix.empty()?"跳转到日期":datePrefix,x+(datePrefix.empty()?22:60),y+12,230,40,18,theme.ink,650);
     button(u,"date.close","close","",x+w-52,y+16,34,34,[this]{modal=Modal::None;});
     vector<Day> list;
-    for(const auto& d:grid.dateIndex(library.photos())){
+    for(auto& d:grid.days){
         if(d.day.size()!=10 || d.day.rfind(datePrefix,0)!=0) continue;
         auto key=d.day.substr(0,datePrefix.empty()?4:datePrefix.size()==4?7:10);
         if(!list.empty() && list.back().day==key) list.back().count+=d.count;
@@ -343,14 +290,14 @@ void Sprig::calendar(Ui& u){
     const auto fill=buttonFill(Soft);
     u.stack("date.list").position(x+14,y+61).size(w-28,h-77).clip().onScroll(wheelDate).content([&]{
         for(int i=int(dateScroll/45);i<int(list.size());++i){
-            const auto& item=list[i]; float top=i*45-dateScroll;
+            auto item=list[i]; float top=i*45-dateScroll;
             if(top>h-77) break;
             auto id="period"+to_string(i);
             u.rect(id).position(0,top).size(w-70,41).states(fill.resting,fill.hover,fill.pressed).radius(8).onScroll(wheelDate)
-                .onClick([this,first=item.first]{jump=first;modal=Modal::None;}).build();
+                .onClick([this,item]{reveal(item.first);modal=Modal::None;}).build();
             label(u,id+"d",dateName(item.day),13,top,165,41,15);
             label(u,id+"n",to_string(item.count)+" 张",w-193,top,108,41,13,theme.gray,400,Align::Right);
-            if(item.day.size()<10) button(u,id+"next","right","",w-66,top,36,41,[page,day=item.day]{page(day);},Soft);
+            if(item.day.size()<10) button(u,id+"next","right","",w-66,top,36,41,[page,item]{page(item.day);},Soft);
         }
     }).build();
 }

@@ -105,7 +105,8 @@ public:
                w.hit(w.outer.right-w.origin.x-2,middle)!=HTRIGHT ||
                w.hit(right/2,w.outer.bottom-w.origin.y-2)!=HTBOTTOM) return "native resize edges";
             if(!a.prefs.collapsed && w.hit(w.px(35),w.px(30))!=HTCAPTION) return "brand drag area";
-            if(!w.clientControl(ui,"collapse") || !w.clientControl(ui,"search")) return "album controls";
+            for(auto id:{"collapse","sort","direction","search","refresh","less","zoom","more"})
+                if(!w.clientControl(ui,id)) return "album titlebar control is draggable";
             if(w.hit(right-w.px(115),w.px(19))!=HTMINBUTTON ||
                w.hit(right-w.px(23),w.px(19))!=HTCLOSE) return "minimize/close hit";
             if(!w.maximizeButton(true)) return "maximize hit for Snap";

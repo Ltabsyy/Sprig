@@ -2,6 +2,7 @@
 #include "app.hpp"
 #include "branding.hpp"
 #include "platform.hpp"
+#include "core/input/input_state.h"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -17,6 +18,16 @@
 namespace app {
 static const char* checkSampler() {
     using namespace sprig;
+    auto read = [](const Texture& texture) {
+        const auto& d=texture->descriptor();
+        Bitmap b{d.width,d.height,vector<unsigned char>(d.width*d.height*4)};
+        GLint previous=0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous);
+        glBindTexture(GL_TEXTURE_2D,d.texture);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,b.rgba.data());
+        glBindTexture(GL_TEXTURE_2D,previous);
+        return b;
+    };
     PhotoSampler sampler;
     Bitmap pattern{64,64,vector<unsigned char>(64*64*4,255)};
     for(int y=0;y<64;y++) for(int x=0;x<64;x++){
@@ -25,12 +36,6 @@ static const char* checkSampler() {
         else {p[0]=p[3]=(x%2)*255;p[1]=0;p[2]=255-p[3];}
     }
     auto source=upload(pattern);
-    glPixelStorei(GL_PACK_ROW_LENGTH,31);
-    auto original=readTexture(source);
-    GLint row=0;
-    glGetIntegerv(GL_PACK_ROW_LENGTH,&row);
-    glPixelStorei(GL_PACK_ROW_LENGTH,0);
-    if(row!=31 || original.rgba!=pattern.rgba) return "raw texture pixels or pack state";
     if(!source || sampler.sample(source,0,{64,64,8,2,40,50},false)!=source)
         return "identity filter";
     for(bool moving:{true,false}){
@@ -38,8 +43,7 @@ static const char* checkSampler() {
         auto tex=sampler.sample(source,0,area,moving);
         if(!tex || tex->descriptor().width!=12 || tex->descriptor().height!=10 ||
            sampler.sample(source,0,area,moving)!=tex) return "visible area filter or cache";
-        const auto b=readTexture(tex);
-        if(!b) return "filtered pixels";
+        const auto b=read(tex);
         auto p=b.rgba.data()+(5*12+1)*4;
         if(std::abs(p[0]-188)>2 || p[0]!=p[1] || p[1]!=p[2] || p[3]!=255)
             return moving?"trilinear light level":"Lanczos light level";
@@ -52,16 +56,15 @@ static const char* checkSampler() {
         p[0]=p[1]=p[2]=x<32?65:204; p[3]=255;
     }
     source=upload(pattern,source);
-    auto quick=readTexture(sampler.sample(source,1,{512,512,200,300,120,1},true));
+    auto quick=read(sampler.sample(source,1,{512,512,200,300,120,1},true));
     if(quick.width!=120 || quick.rgba[0]!=65 || quick.rgba[119*4]!=204) return "live magnification";
-    auto large=readTexture(sampler.sample(source,1,{512,512,200,300,120,1},false));
+    auto large=read(sampler.sample(source,1,{512,512,200,300,120,1},false));
     if(large.width!=120 || large.rgba[0]!=65 || large.rgba[119*4]!=204) return "panned zoom";
     for(int i=0;i<120;i++) if(large.rgba[i*4]<64 || large.rgba[i*4]>205)
         return "magnification ringing";
     std::fill(pattern.rgba.begin(),pattern.rgba.end(),255);
     source=upload(pattern,source);
-    auto updated=readTexture(sampler.sample(source,2,{512,512,200,300,120,1},false));
-    if(!updated || updated.rgba[0]!=255)
+    if(read(sampler.sample(source,2,{512,512,200,300,120,1},false)).rgba[0]!=255)
         return "stale edited texture";
     return nullptr;
 }
@@ -75,21 +78,18 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static float beforeEdit=0;
     static vector<Photo> neighbors;
     static fs::path large;
-    static const Bitmap pixels{3,2,{51,52,53,255, 65,66,67,71, 90,91,92,0,
-                                    10,11,12,128, 20,21,22,36, 30,31,32,255}};
     static fs::path scrollFolder;
-    static fs::path trip,outing;
-    static const auto deep=fs::u8path("杭州/西湖风景区/白堤/断桥/夜景");
-    static std::size_t beforeImport=0;
-    static int tripId=0,outingId=0,nightId=0,bridgeId=0,promotedId=0;
     static int scrollRoot=0;
+    static const string treeName="冬日的海岸线与日落 · 原片和精修照片";
+    static const string deepName="海风"+string(96,'W')+"落日";
     static float albumY=0,allY=0,favoritesY=0;
-    static int normalW=0,normalH=0,initialW=0,initialH=0;
+    static int normalW=0,normalH=0;
 #ifdef _WIN32
     static RECT normalBounds{},maximizedBounds{};
 #endif
     static double stageStarted=started;
     static std::uint64_t revision=0;
+    static GLFWcursorposfun cursorMotion=nullptr;
     auto fail=[&](const char* error) {
         std::cerr<<"Stage "<<stage<<": "<<error<<"\n";
         if(a.frame.fullscreen()){
@@ -111,6 +111,53 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto p=ui.find(id);
         if(!p || !p->onClick) return false;
         p->onClick();return true;
+    };
+    auto movePointer=[&](float x,float y,bool select=false,core::PointerButton button=core::PointerButton::Left){
+        auto window=glfwGetCurrentContext();
+        int w,h;
+        glfwGetWindowSize(window,&w,&h);
+        x*=w/a.width;
+        y*=h/a.height;
+        core::queuePointerMotion(window,x,y,{},{});
+        if(select){
+            core::queuePointerButton(window,x,y,button,core::PointerAction::Press,{});
+            core::queuePointerButton(window,x,y,button,core::PointerAction::Release,{});
+        }
+    };
+    auto albumMenu=[&](int album){
+        auto id="dir"+to_string(album);
+        auto dirs=ui.find("dirs"),row=ui.find(id);
+        if(!dirs || !row || !row->onContextMenu || ui.find(id+".more")) return false;
+        eui::PointerEvent e;
+        e.button=eui::PointerButton::Right;
+        e.action=eui::PointerAction::Release;
+        e.x=row->x+row->width.value*.6f;
+        e.y=dirs->y+row->y+row->height.value/2;
+        row->onContextMenu(e,{});
+        return a.modal==Modal::FolderMenu && a.managedFolder.id==album && a.folderTarget.path.empty();
+    };
+    auto menuItems=[&](bool topLevel){
+        if(a.modal!=Modal::FolderMenu || !ui.find("folder.menu") || !ui.find("menu.open") ||
+           !ui.find("menu.open")->onClick) return false;
+        for(auto id:{"menu.rename","menu.excluded","folder.remove"})
+            if(bool(ui.find(id))!=topLevel) return false;
+        for(auto id:{"menu.add","menu.exclude","menu.siblings"})
+            if(bool(ui.find(id))==topLevel) return false;
+        return true;
+    };
+    auto hoverCrumb=[&](const char* id){
+        auto p=ui.find(id);
+        if(!p) return false;
+        movePointer(p->x+10,p->y+12);
+        return true;
+    };
+    auto pointAtItem=[&](int index,bool select=false,core::PointerButton button=core::PointerButton::Left){
+        auto panel=ui.find("path.menu"),rows=ui.find("path.rows");
+        auto item=ui.find("path.item."+to_string(index));
+        if(!panel || !rows || !item) return false;
+        const float x=button==core::PointerButton::Right?item->width.value*.6f:32.f;
+        movePointer(panel->x+rows->x+x,panel->y+rows->y+item->y+item->height.value/2,select,button);
+        return true;
     };
     auto clickHeart=[&]{
         auto thumb=ui.find("thumb.0");
@@ -147,21 +194,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         auto l=ui.find(left),r=ui.find(right);
         return l && r && l->x+l->width.value<=r->x;
     };
-    auto dragSidebar=[&](float x){
-        auto split=ui.find("rail.split");
-        if(!split || !split->onDrag || !split->onPress || !split->onRelease || !split->onHoverChanged) return false;
-        eui::PointerEvent p;
-        p.x=(a.rail+2)*a.dpi;
-        split->onHoverChanged(true);
-        split->onPress(p,{});
-        core::dsl::DragEvent drag;
-        drag.x=(x+2)*a.dpi;
-        split->onDrag(drag);
-        p.x=drag.x;
-        split->onRelease(p,{});
-        split->onHoverChanged(false);
-        return true;
-    };
     auto galleryAt=[&](int index,float stepsFromCenter=0){
         const auto id="gallery."+to_string(index);
         auto strip=ui.find("gallery.strip"),tile=ui.find(id);
@@ -195,17 +227,20 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
                std::abs(2*image->x+image->width.value-a.width)*a.dpi<1.1f &&
                std::abs(2*image->y+image->height.value-a.height)*a.dpi<1.1f;
     };
-    if(now()-started>31) return fail("timeout");
+    if(now()-started>40) return fail("timeout");
+    // A layout pass requested by the index can precede dispatch of the
+    // previous step's queued move. Check its result only after dispatch.
+    if(stage>=89 && core::hasPendingPointerInput(glfwGetCurrentContext())) return 0;
+    if(!a.pathMenu.hot.empty() && !ui.find("path.menu"))
+        return fail("hover must show the folder menu in the same update");
+    if(a.pathMenu.hot.empty() && ui.find("path.menu") && a.modal!=Modal::FolderMenu)
+        return fail("leaving the path and popup must dismiss the menu in the same update");
+    if(a.pathMenu.open && a.library.revision<a.filterRevision && !ui.find("path.menu"))
+        return fail("popup flickered while filtering");
     if(!a.library.ready || a.library.busy || a.library.revision<a.filterRevision) return 0;
     if(stage==0){
-        // Start with the application defaults even when reusing a test profile.
-        static bool initialized=false;
-        if(!initialized){
-            initialized=true;
-            a.prefs={};
-            a.applyFilter();
-            return 0;
-        }
+        // A previous interrupted run can leave the fixture profile collapsed.
+        if(a.prefs.collapsed){a.prefs.collapsed=false;return 0;}
         if(a.library.photos().empty() || a.images.busy()) return 0;
         if(humanSize(1024)!="1.0 KiB" || humanSize(1048576)!="1.00 MiB" ||
            humanSize(1572864)!="1.50 MiB" || humanSize(1350000)!="1.29 MiB")
@@ -220,14 +255,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!frame.complete()) return 0;
 #endif
         if(auto error=checkSampler()) return fail(error);
-        glfwGetWindowSize(glfwGetCurrentContext(),&initialW,&initialH);
-        if(!dragSidebar(120) || a.prefs.railWidth!=196 || !dragSidebar(a.width)) return fail("sidebar drag");
-        const int limit=std::clamp(std::min(int(a.width*.32f),int(a.width)-524),196,340);
-        if(a.prefs.railWidth!=limit || !dragSidebar(294) || a.prefs.railWidth!=std::min(294,limit))
-            return fail("sidebar bounds and grab offset");
-        Preferences saved;
-        if(!saved.load(fs::u8path(a.options.profile)) || saved.railWidth!=a.prefs.railWidth)
-            return fail("sidebar width not saved");
         if(!ui.find("thumb.0.image")) return fail("missing thumbnail");
         auto icon=ui.find("theme.i");
         if(!icon || !icon->gpuImage || icon->gpuImage->descriptor().width!=std::lround(18*a.dpi))
@@ -244,7 +271,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==1){
         if(a.active<0) return fail("no tab");
         if(!a.images.current.loaded) return 0;
-        if(a.rail!=a.prefs.railWidth || !ui.find("rail.split")) return fail("viewer sidebar width");
 #ifdef _WIN32
         frame_test::Window window(a.dpi);
         for(auto id:{"tab.0","tab.0.close","tab.new"})
@@ -264,10 +290,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.tab().turns!=1 || a.tab().zoom<=1) return fail("view transforms");
         beforeEdit=a.rail;
         if(!click("edit")) return fail("editor");
-    }else if(stage==3){
-        if(a.edited || a.editor.image().rgba!=decode(a.tab().path).rgba) return fail("oriented edit pixels");
+    }else if(stage==3 && !a.inSettings){
         if(!a.editing || a.tab().turns || !a.tab().info || ui.find("props") || ui.find("preview") ||
-           !ui.find("rail") || !ui.find("rail.split") || a.rail!=beforeEdit || ui.find("next") || ui.find("star"))
+           !ui.find("rail") || a.rail!=beforeEdit || ui.find("next") || ui.find("star"))
             return fail("editor panels");
         auto hit=ui.find("canvas.hit");
         if(!hit || !hit->onPress || !hit->onDrag || hit->x!=a.rail || hit->width.value!=a.width-a.rail ||
@@ -298,6 +323,14 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.dirty() || a.editor.image().width!=320) return fail("undo");
         press(Key::Y,true);
         if(!a.dirty()) return fail("redo");
+        if(!click("settings") || !a.inSettings) return fail("settings with unsaved edits");
+        return 0;
+    }else if(stage==3){
+        press(Key::Z,true);
+        press(Key::F11);
+        if(!a.dirty() || ui.find("canvas.hit") || !ui.find("settings.title") ||
+           a.frame.fullscreen() || !click("view") || a.inSettings || !a.dirty() || a.modal!=Modal::None)
+            return fail("settings must preserve the editor and block hidden shortcuts");
 #ifdef _WIN32
         if(!frame_test::Window(a.dpi).clickClose() || a.modal!=Modal::Unsaved)
             return fail("custom close bypassed dirty guard");
@@ -312,33 +345,40 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==6){
         if(!click("all")) return fail("return");
     }else if(stage==7){
-        if(a.library.photos().empty() || a.library.isFavorite(a.library.photos()[0].path)==favorite) return 0;
-        if(a.modal==Modal::None){
-            if(!a.grid.days.empty() || !a.grid.ticks.empty() || !click("jump") || a.modal!=Modal::Date)
-                return fail("continuous grid should defer date indexing until a jump");
-            return 0;
-        }
-        if(a.modal!=Modal::Date || a.grid.days.empty() || !a.grid.ticks.empty() || !click("period0"))
-            return fail("date jump without grouping or timeline");
-        if(!click("settings")) return fail("settings");
-    }else if(stage==8){
-        if(a.grid.grouped || ui.find("date.0") || ui.find("axis") || ui.find("thumb.0.name"))
-            return fail("default album display");
+        if(a.library.photos().empty() || a.library.photos()[0].favorite==favorite) return 0;
+        if(!click("settings") || !a.inSettings) return fail("settings");
+    }else if(stage==8 && a.inSettings){
+        if(now()-stageStarted<.15) return 0;
+        if(a.modal!=Modal::None || ui.find("modal.bg") || ui.find("grid") || !ui.find("rail") ||
+           !ui.find("sidebar.tree") || a.prefs.sidebarTree || !ui.find("settings.back") ||
+           !a.frame.controls.contains(a.rail+30,30)) return fail("settings page and default tree state");
+        captureStage("settings-light");
+        auto size=ui.find("settings.size");
+        if(!size || !size->onPress || !size->onRelease) return fail("settings thumbnail slider");
+        eui::PointerEvent pointer;
+        pointer.x=(size->x+size->width.value*.5f)*a.dpi;
+        size->onPress(pointer,{});
+        size->onRelease(pointer,{});
+        a.loadSettings();
+        if(a.prefs.tile!=208 || !click("default") || a.prefs.tile!=198) return fail("thumbnail size and reset");
         if(!click("group") || !click("timeline") || !click("names")) return fail("preferences");
         press(Key::Escape);
+        if(a.inSettings) return fail("escape from settings");
+        return 0;
+    }else if(stage==8){
         if(!clickHeart()) return fail("thumbnail favorite action");
-        a.prefs.setTile(32);
+        a.changeTile(32);
     }else if(stage==9){
-        if(a.library.photos().empty() || a.library.isFavorite(a.library.photos()[0].path)!=favorite) return 0;
+        if(a.library.photos().empty() || a.library.photos()[0].favorite!=favorite) return 0;
         if(!ui.find("thumb.0") || !ui.find("thumb.0.name")) return fail("no compact thumbnail/caption");
-        if(a.grid.tileSize<29 || a.grid.tileSize>34 || a.grid.gap>2.5f) return fail("wrong tile size or gap");
+        if(a.lastTile!=32 || a.grid.gap>2.5f) return fail("wrong tile size or gap");
         eui::PointerEvent e;
         e.action=eui::PointerAction::Release;
         e.x=e.y=16*a.dpi;
         auto edge=32*a.dpi;
         ui.find("thumb.0")->onRelease(e,{0,0,edge,edge});
         if(a.active<0) return fail("center of a 32 px tile must open, not favorite");
-        a.prefs.setTile(Preferences::tileDefault);
+        a.prefs.grouped=true; a.prefs.timeline=true; a.changeTile(198);
         press(Key::Escape);
     }else if(stage==10){
         if(!a.grid.grouped || !ui.find("axis") || !ui.find("date.0")) return fail("date view");
@@ -359,14 +399,15 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==12){
         if(!ui.find("about.license") || ui.find("about.license")->text.find("MIT")==string::npos)
             return fail("license");
-        const auto expectedName=string("枝头 Sprig  ")+sprig::version;
+        auto expectedName=string("枝头 Sprig  ")+sprig::version;
         if(!ui.find("about.name") || ui.find("about.name")->text!=expectedName ||
-           !ui.find("link.title") || ui.find("link.title")->text!="github.com/Ltabsyy/Sprig" ||
-           !ui.find("link") || !ui.find("link")->onClick) return fail("settings version and repository");
+           !ui.find("authors") || ui.find("authors")->text!="Janwrice (Jws)    ·    Ltabsyy    ·    ChatGPT" ||
+           !ui.find("link.title") || ui.find("link.title")->text!="github.com/Janwrice/Sprig" ||
+           !ui.find("link") || !ui.find("link")->onClick) return fail("settings version, authors and repository");
         if(std::getenv("SPRIG_TEST_SHOTS") && now()-stageStarted<.15) return 0;
         captureStage("about");
-        if(!click("names") || a.prefs.showNames) return fail("hide filenames");
-        press(Key::Escape);
+        if(!click("names") || a.prefs.showNames || !click("settings.back") || a.inSettings)
+            return fail("hide filenames and return");
     }else if(stage==13){
         if(ui.find("thumb.0.name") || !click("sort")) return fail("restore time view");
         if(a.prefs.order.key!=SortKey::Modified || !a.prefs.order.ascending) return fail("independent sort direction");
@@ -380,17 +421,25 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         glfwGetWindowSize(window,&w,&h);
         glfwGetFramebufferSize(window,&fw,&fh);
         glfwSetWindowSize(window,int(std::ceil(720*a.dpi*w/fw)),int(std::ceil(485*a.dpi*h/fh)));
-    }else if(stage==15){
+    }else if(stage==15 && !a.inSettings){
         if(now()-stageStarted<.2) return 0;
-        if(a.rail<196 || a.rail>a.width-523 || a.prefs.railWidth!=beforeEdit) return fail("temporary width clamp");
-        auto title=ui.find("album"),sort=ui.find("sort"),direction=ui.find("direction"),refresh=ui.find("refresh");
-        if(!title || !sort || !direction || !refresh || title->x+title->width.value>sort->x ||
-           sort->x+sort->width.value>direction->x || direction->x+direction->width.value>refresh->x)
+        if(!separated("sort","direction") || !separated("direction","search") ||
+           !separated("search","refresh") || !separated("refresh","less") ||
+           !separated("zoom","more") || ui.find("more")->x+30>a.width-a.frame.inset() ||
+           !ui.find("album") || ui.find("album")->y<ui.find("sort")->y+34)
             return fail("overlapping compact toolbar");
-        if(!click("collapse")) return fail("collapse sidebar");
+        if(!click("settings")) return fail("compact settings");
+        stageStarted=now();
+        return 0;
+    }else if(stage==15){
+        if(now()-stageStarted<.15) return 0;
+        captureStage("settings-compact");
+        auto about=ui.find("about");
+        if(!about || about->y+about->height.value>a.height || !ui.find("sidebar.tree") ||
+           !click("all") || a.inSettings || !click("collapse")) return fail("compact settings navigation");
     }else if(stage==16){
         auto sun=ui.find("theme"),settings=ui.find("settings"),view=ui.find("view");
-        if(ui.find("rail.split") || !sun || !settings || !view || sun->y+sun->height.value>settings->y ||
+        if(!sun || !settings || !view || sun->y+sun->height.value>settings->y ||
            view->y+view->height.value>sun->y) return fail("overlapping sidebar");
         if(!click("collapse")) return fail("expand sidebar");
         // Render a real high-resolution fixture, then check the front buffer.
@@ -407,17 +456,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         order->push_back({large.u8string()});
         order->push_back(a.library.photos().front());
         a.open({large.u8string(),order,0});
-        for(bool changedSize:{false,true}){
-            auto replaced=std::make_shared<vector<Photo>>(*order);
-            if(changedSize) ++replaced->back().bytes;
-            else ++replaced->back().modified;
-            a.open({large.u8string(),replaced,0});
-            if(a.tab().list!=replaced) return fail("outdated gallery thumbnail");
-            a.open({large.u8string(),order,0});
-        }
     }else if(stage==17){
         if(!a.images.current.loaded) return 0;
-        if(a.images.current.bitmap.rgba.capacity()) return fail("retained 4K CPU pixels");
         auto photo=ui.find("photo");
         if(!photo || !photo->gpuImage || photo->gpuImage==a.images.current.texture ||
            photo->gpuImage->descriptor().width!=std::lround(photo->width.value*a.dpi) ||
@@ -501,19 +541,22 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("back") || a.viewing) return fail("return to album");
     }else if(stage==20){
         if(!ui.find("thumb.0") || !ui.find("sort")) return fail("album after return");
-        if(ui.find("sort.tip") || !ui.find("refresh")->onHoverChanged) return fail("album hints");
+        auto refresh=ui.find("refresh");
+        if(ui.find("sort.tip") || !refresh || !refresh->onHoverChanged) return fail("album hints");
         a.expires=0;
-        ui.find("refresh")->onHoverChanged(true);
+        // Drive the actual hit target while the viewer is replaced by the
+        // album. The real cursor can otherwise override a synthetic hover.
+        cursorMotion=glfwSetCursorPosCallback(glfwGetCurrentContext(),nullptr);
+        movePointer(refresh->x+refresh->width.value/2,refresh->y+refresh->height.value/2);
     }else if(stage==21){
         if(!ui.find("hint") || ui.find("hint")->y<ui.find("refresh")->y+ui.find("refresh")->height.value){
             if(now()-stageStarted<1.5) return 0;
-            return fail("hint overlaps refresh");
+            return fail(ui.find("hint")?"hint overlaps refresh":"missing refresh hint");
         }
         if(now()-stageStarted<.65) return 0;
         captureStage("compact-hint");
-        ui.find("refresh")->onHoverChanged(false);
-        // Both releases see the same pre-poll snapshot. They must cancel out.
-        if(!clickHeart() || !clickHeart()) return fail("rapid thumbnail favorites");
+        glfwSetCursorPosCallback(glfwGetCurrentContext(),cursorMotion);
+        movePointer(10,10);
         auto entry=ui.find("thumb.0");
         eui::PointerEvent e;
         e.action=eui::PointerAction::Release;e.x=e.y=50;
@@ -560,18 +603,19 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click(id.c_str())) return fail("select album");
     }else if(stage==29){
         auto id="dir"+to_string(a.library.folders().front().id);
-        auto row=ui.find(id),more=ui.find(id+".more");
-        if(!row || !more || !ui.find("all") || row->color.g!=theme.mint.g || row->width.value!=ui.find("all")->width.value ||
-           more->x+more->width.value>row->x+row->width.value || ui.find(id+".remove"))
-            return fail("selected album must include the management button");
-        if(!click((id+".more").c_str()) || a.modal!=Modal::AlbumMenu) return fail("album management");
+        auto row=ui.find(id);
+        if(!row || !ui.find("all") || row->color.g!=theme.mint.g || row->width.value!=ui.find("all")->width.value ||
+           ui.find(id+".remove") || !albumMenu(a.library.folders().front().id))
+            return fail("selected album should offer management by context menu only");
+    }else if(stage==30 && a.modal==Modal::FolderMenu){
+        if(now()-stageStarted<.16) return 0;
+        captureStage("menu-album");
+        if(!menuItems(true) || !click("menu.rename") || a.modal!=Modal::RenameAlbum)
+            return fail("rename from the top-level album menu");
+        stageStarted=now();
+        return 0;
     }else if(stage==30){
-        if(now()-stageStarted<.12) return 0;
-        if(a.modal==Modal::AlbumMenu){
-            if(!ui.find("album.open") || !click("album.rename")) return fail("rename from album menu");
-            stageStarted=now();
-            return 0;
-        }
+        if(now()-stageStarted<.16) return 0;
         captureStage("manage-album");
         auto field=ui.find("album.name.hit");
         if(!field || !field->onTextInput || !field->onKeyEvent || !ui.isFocused("album.name.hit"))
@@ -610,20 +654,18 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==37){
         if(a.jump!=-1 || a.flash!=a.library.photos().front().path || !ui.find("thumb.0"))
             return fail("calendar jump target");
-        auto dir=ui.find("dir"+to_string(a.library.folders().front().id));
-        if(!dir || !dir->onContextMenu) return fail("album context action");
-        dir->onContextMenu({},{});
+        if(!albumMenu(a.library.folders().front().id)) return fail("album context action");
+    }else if(stage==38 && a.modal==Modal::FolderMenu){
+        if(!menuItems(true) || !click("menu.rename") || a.modal!=Modal::RenameAlbum)
+            return fail("reopen the rename dialog");
+        return 0;
     }else if(stage==38){
-        if(a.modal==Modal::AlbumMenu){
-            if(!click("album.rename")) return fail("rename via context menu");
-            return 0;
-        }
         if(a.modal!=Modal::RenameAlbum || !click("album.reset") || a.albumName!=a.managedFolder.folderName() ||
            !click("album.save")) return fail("restore folder name");
     }else if(stage==39){
         const auto& f=a.library.folders().front();
         if(f.name!=f.folderName()) return 0;
-        if(!click(("dir"+to_string(f.id)+".more").c_str())) return fail("reopen album manager");
+        if(!albumMenu(f.id)) return fail("reopen album menu");
     }else if(stage==40){
         if(!click("folder.remove") || a.modal!=Modal::Remove) return fail("confirm removal");
     }else if(stage==41){
@@ -635,10 +677,10 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         captureStage("thumbnail-heart");
         if(!clickHeart()) return fail("toggle thumbnail heart");
     }else if(stage==43){
-        if(a.library.isFavorite(a.library.photos().front().path)==favorite) return 0;
+        if(a.library.photos().front().favorite==favorite) return 0;
         if(!ui.find("thumb.0.heart") || !clickHeart()) return fail("toggle favorite back");
     }else if(stage==44){
-        if(a.library.isFavorite(a.library.photos().front().path)!=favorite) return 0;
+        if(a.library.photos().front().favorite!=favorite) return 0;
         if(!ui.find("thumb.0.heart")) return fail("lost hover when updating favorite");
         a.prefs.collapsed=true;
         a.open({a.library.photos().front().path});
@@ -651,7 +693,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("actual")) return fail("editor zoom action");
     }else if(stage==47){
         if(!ui.find("actual.t") || ui.find("actual.t")->text!="100%" || !ui.find("photo") ||
-           a.edited || ui.find("photo")->gpuImage!=a.images.current.texture || !click("fit")) return fail("editor original pixels");
+           ui.find("photo")->gpuImage!=a.edited || !click("fit")) return fail("editor original pixels");
         if(!click("turn.l") || !click("all") || !a.dirty() || a.modal!=Modal::Unsaved)
             return fail("sidebar bypassed unsaved changes");
     }else if(stage==48){
@@ -703,11 +745,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==54){
         auto window=glfwGetCurrentContext();
         if(glfwGetInputMode(window,GLFW_CURSOR)!=GLFW_CURSOR_HIDDEN){
-            // A real pointer move restarts the app's idle timer, including
-            // moves sent by the desktop during a display mode change.
-            static auto last=cursorPosition();
-            auto position=cursorPosition();
-            if(last!=position){last=position;stageStarted=now();}
             if(now()-stageStarted<4) return 0;
             return fail("idle cursor in fullscreen");
         }
@@ -790,7 +827,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
 #endif
     }else if(stage==61){
         if(now()-stageStarted<.2) return 0;
-        beforeEdit=a.rail;
 #ifdef _WIN32
         frame_test::Window window(a.dpi);
         if(IsZoomed(window.hwnd) || !EqualRect(&normalBounds,&window.outer))
@@ -801,8 +837,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!a.frame.fullscreen()) return fail("cannot re-enter fullscreen");
         press(Key::E);
     }else if(stage==63){
-        if(now()-stageStarted<.2) return 0;
-        if(!a.editing || a.frame.fullscreen() || !ui.find("rail") || a.rail!=beforeEdit || ui.find("props"))
+        if(!a.editing || a.frame.fullscreen() || !ui.find("rail") || a.rail!=196 || ui.find("props"))
             return fail("edit from fullscreen");
         fs::remove(large);
         press(Key::Escape);
@@ -812,13 +847,24 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         scrollFolder=fs::u8path(a.options.profile).parent_path()/("scroll-"+to_string(std::uint64_t(now()*1e6)));
         if(!fs::create_directory(scrollFolder)) return fail("scroll test directory");
         auto source=fs::u8path(a.library.photos().front().path);
-        for(int i=0;i<48;++i) fs::copy_file(source,scrollFolder/("sample-"+to_string(i)+".jpg"));
+        const char* paths[]={"","2025/大理","2025/江南","2026/大理","海边","随拍"};
+        for(int i=0;i<48;++i){
+            auto dir=scrollFolder/fs::u8path(paths[i%6]);
+            if(i%6==4) dir/=fs::u8path(treeName+"/"+deepName);
+            if(i%6==5 || (i%6==2 && i>10))
+                dir=scrollFolder/fs::u8path("随拍/相机 "+to_string(i+1));
+            fs::create_directories(dir);
+            fs::copy_file(source,dir/("sample-"+to_string(i)+".jpg"));
+        }
         a.prefs.timeline=false;
-        a.prefs.setTile(160);
+        a.changeTile(160);
         a.library.add(scrollFolder.u8string());
-    }else if(stage==64){
+    }
+    // Split the stage chain to stay below MSVC's block nesting limit.
+    if(stage==64){
         if(!a.root || a.library.photos().size()!=48) return 0;
         scrollRoot=a.root;
+        a.library.setAlbumName(scrollRoot,"旅行");
         auto bar=ui.find("scroll.seek");
         if(!bar || !bar->onPress) return fail("scrollbar for multi-row album");
         eui::PointerEvent p;
@@ -827,8 +873,29 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         albumY=a.scroll;
         if(albumY<a.viewH) return fail("scrollbar did not move");
     }else if(stage==65){
+        static int step=0;
+        if(step==0){
+            auto selected=ui.find("dir"+to_string(scrollRoot));
+            if(a.prefs.sidebarTree || !selected || selected->onClick || a.library.tree(scrollRoot) ||
+               ui.find("dir"+to_string(scrollRoot)+".toggle") ||
+               !click("settings")) return fail("no disclosure or tree subscription by default");
+            ++step;
+            return 0;
+        }
+        if(step==1){
+            if(!click("sidebar.tree") || !a.prefs.sidebarTree) return fail("enable tree from settings");
+            a.prefs.sidebarTree=false;
+            a.loadSettings();
+            if(!a.prefs.sidebarTree || !click("settings.back")) return fail("remember enabled tree");
+            ++step;
+            return 0;
+        }
+        if(!a.library.tree(scrollRoot)) return 0;
+        if(a.trees.count(scrollRoot)) return fail("selecting an album should not expand its tree");
         if(!click(("dir"+to_string(scrollRoot)).c_str())) return fail("reselect album");
     }else if(stage==66 || stage==68){
+        if(stage==66 && (!a.trees.count(scrollRoot) || !click(("dir"+to_string(scrollRoot)).c_str())))
+            return fail("toggle the selected album tree without changing the photo position");
         if(std::abs(a.scroll-albumY)>.01f) return fail("album moved on reselect or back");
         const int index=a.grid.firstAt(a.scroll)+a.columns;
         auto tile=ui.find("thumb."+to_string(index));
@@ -888,7 +955,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.viewing || std::abs(a.scroll-albumY)>.01f) return fail("close jumped to last viewed photo");
         for(int i=0;i<15;++i) a.library.favorite(a.library.photos()[i].path);
     }else if(stage==71){
-        if(!a.library.isFavorite(a.library.photos()[14].path)) return 0;
+        if(!a.library.photos()[14].favorite) return 0;
         if(std::abs(a.scroll-albumY)>.01f || !click("all")) return fail("album position after favorite refresh");
     }else if(stage==72){
         press(Key::Home);
@@ -928,263 +995,620 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click(("dir"+to_string(scrollRoot)).c_str())) return fail("return to saved album");
     }else if(stage==81){
         if(std::abs(a.scroll-albumY)>.01f) return fail("restore album after settings reload");
-        if(!click(("dir"+to_string(scrollRoot)+".more").c_str())) return fail("manage test album");
-    }else if(stage==82){
-        if(!click("folder.remove")) return fail("remove test album");
-    }else if(stage==83){
-        if(!click("ok")) return fail("confirm removal of test album");
-    }else if(stage==84){
-        if(a.root || a.prefs.position(scrollRoot,false).index!=-1) return fail("removed album position retained");
-        glfwSetWindowSize(glfwGetCurrentContext(),initialW,initialH);
+        if(a.scope.active() || a.library.photos().size()!=48 || a.children(a.scope.path).size()!=4 ||
+           ui.find("folder.card.0") || !ui.find("scope.t") || ui.find("scope.t")->text!="所有图片")
+            return fail("initial recursive view");
+        press(Key::Home);
         a.prefs.timeline=true;
-        a.prefs.setTile(Preferences::tileDefault);
-        for(int i=0;i<48;++i) fs::remove(scrollFolder/("sample-"+to_string(i)+".jpg"));
-        beforeImport=a.library.folders().size();
-        trip=scrollFolder/fs::u8path("旅行");
-        outing=scrollFolder/fs::u8path("秋游");
-        for(const auto& folder:{trip,outing}){
-            const auto child=folder/(folder==trip?fs::u8path("夜景"):deep);
-            fs::create_directories(child);
-            for(const auto& dir:{folder,child})
-                fs::copy_file(fs::u8path(a.library.photos().front().path),dir/"a.jpg");
-        }
-        const auto bridge=trip/fs::u8path("夜景/断桥");
-        fs::create_directories(bridge);
-        fs::copy_file(trip/"a.jpg",bridge/"b.jpg");
+        if(!click("scope")) return fail("direct view switch");
+    }else if(stage==82){
+        if(now()-stageStarted<.14 || a.images.busy()) return 0;
+        captureStage("path-compact");
+        if(!a.scope.directOnly || a.library.photos().size()!=8 || !ui.find("folder.card.0.cover") ||
+           !ui.find("folder.card.3") || ui.find("folder.card.4") || !separated("path.current","total") ||
+           !separated("total","scope") || a.grid.yFor(0)!=a.grid.leading || a.grid.leading<=0)
+            return fail("immediate folder cards before direct photos");
+        a.reveal(0);
+    }else if(stage==83){
+        if(a.scroll<=0 || a.flash.empty()) return fail("jump past folder covers");
         auto tile=ui.find("thumb.0");
-        if(!tile || !tile->onFileDrop) return fail("missing thumbnail drop target");
-        tile->onFileDrop({{trip.u8string()}},{});
+        if(!tile || !tile->onRelease) return fail("first local photo");
+        eui::PointerEvent e;
+        e.action=eui::PointerAction::Release;
+        e.x=e.y=30;
+        tile->onRelease(e,{0,0,120,120});
+    }else if(stage==84){
+        if(!a.viewing || !a.tab().list || a.tab().list->size()!=8 || !click("back"))
+            return fail("folder cards in gallery");
     }else if(stage==85){
-        if(a.modal!=Modal::AddAlbum || now()-stageStarted<.15) return 0;
-        if(a.rail!=a.prefs.railWidth || ui.find("rail.split")) return fail("restore wide sidebar or modal capture");
-        if(!ui.find("import.tree.dot") || ui.find("import.remaining") || !ui.find("import.add"))
-            return fail("initial folder choice");
-        captureStage("subfolders");
-        press(Key::Up);
-        if(a.importMode!=Subfolders::Ignore) return fail("keyboard folder choice");
-        press(Key::Escape);
-        if(a.modal!=Modal::None || !a.library.choices.empty()) return fail("cancel folder import");
-        a.receive({trip.u8string(),outing.u8string()});
+        if(!a.scope.directOnly || a.scroll<=0) return fail("direct view after preview");
+        press(Key::Home);
     }else if(stage==86){
-        if(a.modal!=Modal::AddAlbum) return 0;
-        if(a.library.folders().size()!=beforeImport || !click("import.tree") || !click("import.remaining"))
-            return fail("batch folder choice");
-        a.prefs.dark=true;
+        if(!click("folder.card.0")) return fail("enter folder");
     }else if(stage==87){
-        if(now()-stageStarted<.2) return 0;
-        if(!ui.find("import.tree.dot") || !ui.find("import.tick")) return fail("batch selections");
-        captureStage("subfolders-dark");
-        if(!click("import.add") || !a.library.choices.empty()) return fail("confirm batch import");
-        a.prefs.dark=false;
+        if(a.scope.path!="2025" || !a.scope.directOnly || !a.library.photos().empty() ||
+           !ui.find("folder.card.1") || ui.find("empty") || !ui.find("path.ancestor.0") ||
+           !click("folder.card.0")) return fail("folder without direct photos");
     }else if(stage==88){
-        if(a.library.sidebar().size()!=beforeImport+5 || a.library.photos().size()!=1) return 0;
-        for(std::size_t i=beforeImport;i<a.library.folders().size();++i){
-            const auto& folder=a.library.folders()[i];
-            if(folder.mode!=Subfolders::Tree || folder.collapsed) return fail("tree mode or initial expansion");
-            if(folder.name=="旅行") tripId=folder.id;
-            if(folder.name=="秋游") outingId=folder.id;
-            if(folder.name=="夜景-断桥") bridgeId=folder.id;
-            if(folder.parent==tripId && tripId) nightId=folder.id;
-        }
-        if(!tripId || !outingId || !nightId || !bridgeId || a.modal!=Modal::None) return fail("tree import");
-        if(auto seek=ui.find("dirs.seek")){
-            if(!seek->onDrag) return fail("missing sidebar seek");
-            core::dsl::DragEvent drag;
-            drag.y=(seek->y+seek->height.value)*a.dpi;
-            seek->onDrag(drag);
-            if(a.folderScroll<=0) return fail("sidebar drag");
-        }
-        a.folderScroll=0;
-        if(!click("rail.split") || !click("rail.split") || a.prefs.railWidth!=240)
-            return fail("double-click to reset sidebar");
-        a.browse(tripId,false);
+        // From here until test exit we inject all pointer motion through EUI.
+        // A real cursor passing over this test window must not replace it.
+        glfwSetCursorPosCallback(glfwGetCurrentContext(),nullptr);
+        if(a.scope.path!="2025/大理" || !a.scope.directOnly || a.library.photos().size()!=8 ||
+           ui.find("folder.card.0") || !hoverCrumb("path.current")) return fail("deep leaf view");
     }else if(stage==89){
-        if(now()-stageStarted<.25) return 0;
-        const auto row="dir"+to_string(tripId);
-        auto parent=ui.find(row+".ico"),child=ui.find("dir"+to_string(nightId)+".ico");
-        auto nested=ui.find("dir"+to_string(bridgeId)+".ico");
-        if(!parent || !child || !nested || parent->x>=child->x || child->x!=nested->x ||
-           ui.find("dir"+to_string(nightId)+".arrow") || a.library.photos().size()!=1)
-            return fail("tree row indentation or local default");
-        const auto& last=a.library.folders().back();
-        auto title=ui.find("dir"+to_string(last.id)+".name");
-        if(last.name!="杭州-西湖风景区-白堤-断桥-夜景" ||
-           (title && (title->text.find("…")==string::npos || title->text.find("夜景")==string::npos)))
-            return fail("long name lost its leaf");
-        captureStage("tree");
-        if(!clickHeart()) return fail("favorite before removing the album");
-        if(!click((row+".arrow").c_str())) return fail("fold parent");
+        if(!ui.find("path.menu") && now()-stageStarted<1) return 0;
+        if(!ui.find("path.end") || ui.find("path.item.0") || !ui.find("path.up") || !hoverCrumb("path.ancestor.0"))
+            return fail("hover root from a deep leaf");
     }else if(stage==90){
-        if(!a.library.folder(tripId)->collapsed) return 0;
-        if(a.root!=tripId || ui.find("dir"+to_string(nightId)) || a.library.photos().size()!=1)
-            return fail("fold changed the selected album or contents");
-        if(!a.library.isFavorite(a.library.photos().front().path)) return fail("missing favorite before removal");
-        a.open({a.library.photos().front().path,a.library.snapshot(),0});
-        a.backToAlbum();
-        if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("parent menu");
+        if(now()-stageStarted<.18) return 0;
+        captureStage("path-root-hover");
+        auto first=ui.find("path.item.0.name");
+        if(a.scope.path!="2025/大理" || a.library.photos().size()!=8 || ui.find("path.up") ||
+           !first || first->text!="2025" || !ui.find("path.item.3") || !hoverCrumb("path.ancestor.1"))
+            return fail("root hover should preview all four children without changing the grid");
     }else if(stage==91){
-        if(now()-stageStarted<.15) return 0;
-        auto menu=ui.find("album.menu");
-        if(!menu || menu->y+menu->height.value>a.height || !ui.find("album.local.check") ||
-           !ui.find("album.expand") || ui.find("album.fold") || ui.find("album.exclude") ||
-           !ui.find("album.aggregate.count") || ui.find("album.aggregate.count")->text!="3") return fail("tree menu");
-        captureStage("tree-menu");
-        if(!click("album.aggregate")) return fail("include descendants");
+        if(now()-stageStarted<.18) return 0;
+        captureStage("path-parent-hover");
+        auto second=ui.find("path.item.1.name");
+        if(a.scope.path!="2025/大理" || a.library.photos().size()!=8 || !ui.find("path.up") ||
+           !second || second->text!="江南" || ui.find("path.item.2") || !pointAtItem(1))
+            return fail("parent hover should preview siblings only");
     }else if(stage==92){
-        if(a.library.photos().size()!=3) return 0;
-        if(!a.library.folder(tripId)->collapsed || a.library.folder(nightId)->aggregate()) return fail("scope affected another node");
-        if(!click(("dir"+to_string(tripId)+".more").c_str())) return fail("reopen parent menu");
+        static int step=0;
+        if(now()-stageStarted<.15) return 0;
+        if(step==0){
+            auto up=ui.find("path.up");
+            if(a.pathMenu.hot!="path.item.1" || !up || up->onContextMenu ||
+               !pointAtItem(1,true,core::PointerButton::Right)) return fail("right-click an ancestor's child");
+        }else if(step==1){
+            if(!menuItems(false) || a.managedFolder.id!=scrollRoot || a.folderTarget.path!="2025/江南" ||
+               a.scope.path!="2025/大理" || !a.scope.directOnly || a.library.photos().size()!=8)
+                return fail("folder actions must target the previewed sibling without navigating");
+            auto action=ui.find("menu.add");
+            movePointer(action->x+action->width.value-16,action->y+15);
+        }else if(step==2){
+            if(!menuItems(false) || !ui.find("path.menu") || a.pathMenu.path!="2025")
+                return fail("keep the preview behind the folder actions");
+            captureStage("path-context");
+            press(Key::Escape);
+            if(a.modal!=Modal::None || !hoverCrumb("path.ancestor.1")) return fail("dismiss path context menu");
+        }else if(!pointAtItem(1,true)) return fail("resume navigating the preview after Escape");
+        if(++step<=3){stageStarted=now();return 0;}
     }else if(stage==93){
-        if(!ui.find("album.aggregate.check") || !click("album.expand")) return fail("expand subtree");
+        if(now()-stageStarted<.32) return 0;
+        captureStage("path-sibling");
+        if(a.scope.path!="2025/江南" || !a.scope.directOnly || a.library.photos().size()!=2 ||
+           !ui.find("path.end") || !click("path.ancestor.0")) return fail("sibling selection in direct mode");
+        movePointer(10,10);
     }else if(stage==94){
-        if(a.library.folder(tripId)->collapsed || now()-stageStarted<.25) return 0;
-        captureStage("tree-summary");
-        const auto child="dir"+to_string(nightId);
-        if(!click(child.c_str()) || !click((child+".more").c_str())) return fail("select child");
-        a.prefs.dark=true;
+        if(!a.scope.path.empty() || !a.scope.directOnly || !click("scope")) return fail("ancestor click");
+        auto window=glfwGetCurrentContext();
+        int w,h,fw,fh;
+        glfwGetWindowSize(window,&w,&h);
+        glfwGetFramebufferSize(window,&fw,&fh);
+        glfwSetWindowSize(window,int(1080*a.dpi*w/fw),int(680*a.dpi*h/fh));
     }else if(stage==95){
-        static int promotion=0;
+        if(now()-stageStarted<.24 || a.images.busy()) return 0;
+        captureStage("path-all");
+        if(a.scope.active() || !hoverCrumb("path.current")) return fail("hover in all mode");
+    }else if(stage==96){
+        static int step=0;
+        if(step==0){
+            if(now()-stageStarted<.34) return 0;
+            captureStage("path-popup");
+            if(!pointAtItem(0,true,core::PointerButton::Right)) return fail("folder actions in recursive mode");
+        }else if(step==1){
+            if(!menuItems(false) || a.folderTarget.path!="2025" || a.scope.active() || !click("menu.exclude"))
+                return fail("exclude the first folder from the current path popup");
+            movePointer(10,10);
+        }else if(step==2){
+            if(a.library.excluded(scrollRoot).empty() && now()-stageStarted<2) return 0;
+            if(a.scope.active() || a.library.photos().size()!=38 || a.library.directories().count("2025"))
+                return fail("path popup exclusion must update the same album");
+            a.library.restore(scrollRoot,"2025");
+        }else if(step==3){
+            if(!a.library.excluded(scrollRoot).empty() && now()-stageStarted<2) return 0;
+            if(a.library.photos().size()!=48 || !hoverCrumb("path.current")) return fail("restore popup exclusion");
+        }else if(ui.find("path.up") || ui.find("path.item.4") || !pointAtItem(1,true))
+            return fail("current directory only");
+        if(++step<=4){stageStarted=now();return 0;}
+    }else if(stage==97){
+        if(now()-stageStarted<.32) return 0;
+        captureStage("path-continue");
+        if(a.scope.path!="2026" || a.scope.directOnly || a.library.photos().size()!=8 ||
+           ui.find("folder.card.0") || !ui.find("path.up") || ui.find("path.item.1") || !pointAtItem(0,true))
+            return fail("continue to a grandchild without hovering the path again");
+    }else if(stage==98){
+        if(now()-stageStarted<.32) return 0;
+        if(a.scope.path!="2026/大理" || a.scope.directOnly || !ui.find("path.end") || !click("path.up"))
+            return fail("keep menu open at a leaf");
+    }else if(stage==99){
+        if(now()-stageStarted<.34) return 0;
+        if(a.scope.path!="2026" || !ui.find("path.item.0") || !click("path.ancestor.0"))
+            return fail("go up without closing popup");
+        movePointer(10,10);
+    }else if(stage==100){
+        if(!click("scope")) return fail("return to direct mode");
+    }else if(stage==101){
+        if(now()-stageStarted<.2 || a.images.busy()) return 0;
+        captureStage("path-cards");
+        if(!click("folder.card.3")) return fail("enter many children");
+        a.prefs.dark=true;
+    }else if(stage==102){
+        const auto& children=a.children(a.scope.path);
+        if(!a.library.photos().empty() || children.size()!=14 || !hoverCrumb("path.current"))
+            return fail("intermediate directory with many children");
+        if(children.front()!="随拍/相机 6" || children.back()!="随拍/相机 48")
+            return fail("natural folder order");
+    }else if(stage==103){
+        if(now()-stageStarted<.34 || a.images.busy()) return 0;
+        captureStage("path-nested");
+        auto menu=ui.find("path.menu");
+        if(!menu || !ui.find("path.up") || !ui.find("path.scroll") || !ui.find("folder.card.7") ||
+           ui.find("thumb.0") || ui.find("path.item.13")) return fail("nested view");
+        movePointer(menu->x+40,menu->y+75);
+    }else if(stage==104){
+        if(now()-stageStarted<.26) return 0;
+        if(a.pathMenu.hot!="path.item.0") return fail("hover hit through popup");
+        core::queueScrollInput(glfwGetCurrentContext(),0,-20);
+    }else if(stage==105){
+        static int step=0;
+        static float offset=0;
         if(now()-stageStarted<.2) return 0;
-        const auto child="dir"+to_string(nightId);
-        if(promotion==0){
-            if(a.library.photos().size()!=1 || ui.find("folder.remove") || !ui.find("album.exclude") ||
-               ui.find("album.fold") || ui.find("album.expand")) return fail("child actions");
-            captureStage("tree-child");
-            if(!click("album.promote")) return fail("promote child");
-            a.prefs.dark=false;
-            ++promotion;
+        if(step==0) offset=a.pathMenu.scroll;
+        if(!ui.find("path.menu") || !ui.find("path.item.13") || ui.find("path.item.0") ||
+           a.pathMenu.scroll!=offset || offset<=0 || a.scroll!=0 || a.scope.path!="随拍" || !a.scope.directOnly)
+            return fail("context clicks must preserve the scrolled folder list and the grid");
+        if(step==0){
+            if(!pointAtItem(13,true,core::PointerButton::Right)) return fail("right-click the last folder");
+        }else if(step==1){
+            if(!menuItems(false) || a.folderTarget.path!="随拍/相机 48" ||
+               !pointAtItem(12,true,core::PointerButton::Right)) return fail("right-click a different path row");
+        }else if(step==2){
+            if(!menuItems(false) || a.managedFolder.id!=scrollRoot || a.folderTarget.path!="随拍/相机 45")
+                return fail("one right-click must retarget the menu in the scrolled path popup");
+            captureStage("path-retarget");
+            if(!pointAtItem(13,true)) return fail("cancel path menu by left-clicking another folder");
+        }else if(a.modal!=Modal::None || ui.find("folder.menu") || !pointAtItem(13,true))
+            return fail("left-click should only dismiss actions and leave the path popup usable");
+        if(++step<=3){stageStarted=now();return 0;}
+    }else if(stage==106){
+        if(now()-stageStarted<.34) return 0;
+        if(a.pathMenu.hot=="path.item.13" && now()-stageStarted<1) return 0;
+        if(a.pathMenu.hot!="path.panel") return fail("leaf popup must still cover the last clicked row");
+        if(a.scope.path!="随拍/相机 48" || !ui.find("path.end") || a.pathMenu.scroll!=0 ||
+           a.library.photos().size()!=1 || !hoverCrumb("path.ancestor.1"))
+            return fail("last row click must not dismiss a shorter popup");
+    }else if(stage==107){
+        if(now()-stageStarted<.18) return 0;
+        auto menu=ui.find("path.menu"),up=ui.find("path.up");
+        if(!menu || !up || !ui.find("path.item.0") || a.scope.path!="随拍/相机 48")
+            return fail("preview a different level after scrolling");
+        movePointer(menu->x+up->x+30,menu->y+up->y+18,true);
+    }else if(stage==108){
+        if(now()-stageStarted<.32) return 0;
+        if(!a.scope.path.empty() || !a.scope.directOnly || a.library.photos().size()!=8 ||
+           ui.find("path.up") || !ui.find("path.item.3")) return fail("go up relative to the previewed folder");
+        movePointer(10,10);
+    }else if(stage==109){
+        if(!a.pathMenu.hot.empty() && now()-stageStarted<1) return 0;
+        if(ui.find("path.menu") || !click("path.current")) return fail("dismiss after scroll");
+    }else if(stage==110){
+        if(!ui.find("path.item.0")) return fail("open menu on click");
+        press(Key::Escape);
+        a.prefs.dark=false;
+    }else if(stage==111){
+        if(a.pathMenu.open || !click("all")) return fail("escape menu");
+    }else if(stage==112){
+        static int step=0;
+        static float initialY=0;
+        const auto id="dir"+to_string(scrollRoot);
+        auto dirs=ui.find("dirs"),arrow=ui.find(id+".toggle");
+        if(a.root || a.favorites || a.scope.active() || ui.find("path.current") || ui.find("scope") ||
+           !dirs || !arrow || !arrow->onClick || !arrow->onContextMenu)
+            return fail("unselected album disclosure must leave All Photos active");
+        if(step==0){
+            if(a.library.tree(scrollRoot) && now()-stageStarted<2) return 0;
+            if(a.library.tree(scrollRoot) || a.trees.count(scrollRoot) ||
+               ui.find("dir"+to_string(a.library.folders().front().id)+".toggle"))
+                return fail("only branches should offer a disclosure, before loading the tree");
+            revision=a.library.revision;
+            initialY=a.scroll;
+        }else if(a.library.revision!=revision || a.scroll!=initialY || !a.treeHot.empty())
+            return fail("a root disclosure must not move the grid, navigate or open the floating panel");
+        if(step<2){
+            if(step==1){
+                if(!ui.find("tree."+to_string(scrollRoot)+"/2025/") && now()-stageStarted<2) return 0;
+                if(!a.trees.count(scrollRoot) || !ui.find("tree."+to_string(scrollRoot)+"/2025/"))
+                    return fail("expand an unselected album from its arrow");
+                if(now()-stageStarted<.15) return 0;
+                captureStage("tree-unselected-open");
+            }else{
+                if(now()-stageStarted<.15) return 0;
+                captureStage("tree-unselected-closed");
+            }
+            movePointer(arrow->x+15,dirs->y+arrow->y+15,true);
+            ++step;
             stageStarted=now();
             return 0;
         }
-        if(promotion==1){
-            promotedId=a.library.topLevel(a.library.folder(nightId)->path);
-            if(!promotedId || a.root!=promotedId) return 0;
-            if(a.library.photos().size()!=1 || a.library.folder(promotedId)->total!=2 ||
-               a.library.folders().back().name!="断桥") return fail("independent top level");
-            captureStage("promoted");
-            a.folderScroll=0;
-            ++promotion;
-            return 0;
+        if(a.library.tree(scrollRoot) && now()-stageStarted<2) return 0;
+        if(a.library.tree(scrollRoot) || a.trees.count(scrollRoot) || !click(id.c_str()))
+            return fail("collapse and release the unselected tree before navigating by name");
+    }
+    if(stage==113){
+        static int phase=0;
+        static float gridX,gridW,photoY,panelW;
+        const string album="dir"+to_string(scrollRoot);
+        const int otherRoot=a.library.folders().front().id;
+        const auto other="dir"+to_string(otherRoot);
+        const string prefix="tree."+to_string(scrollRoot)+"/";
+        const string parent=prefix+"海边/", child=parent+treeName+"/", leaf=child+deepName+"/";
+        auto dirs=ui.find("dirs"),grid=ui.find("grid"),axis=ui.find("seek");
+        if(!dirs || (!grid && phase!=36) || a.rail!=196 || a.viewing || (phase<13 && a.root!=scrollRoot))
+            return fail("album tree layout or click-through");
+        auto point=[&](const string& id,float x,bool select=false,core::PointerButton button=core::PointerButton::Left){
+            auto row=ui.find(id);
+            if(!row || row->y<0 || row->y+row->height.value>dirs->height.value) return false;
+            movePointer(x,dirs->y+row->y+row->height.value/2,select,button);
+            return true;
+        };
+        if(phase>0 && phase<12 && (a.scope.active() || a.library.photos().size()!=48 ||
+           grid->x!=gridX || grid->width.value!=gridW || a.scroll!=photoY))
+            return fail("tree disclosure or hover moved the photo grid");
+        if(phase==0){
+            if(a.scope.active() || a.library.photos().size()!=48 || a.trees.count(scrollRoot) ||
+               !click(album.c_str())) return fail("first click should only open the album");
+            gridX=grid->x;gridW=grid->width.value;photoY=a.scroll;
+        }else if(phase==1){
+            if(!ui.find(parent) && now()-stageStarted<2) return 0;
+            auto year=ui.find(prefix+"2025/"),next=ui.find(prefix+"2026/");
+            if(!year || !next || year->y>=next->y || !ui.find(parent) || ui.find(child) ||
+               !click((parent+".toggle").c_str()) || !point(album,60))
+                return fail("expand an indexed branch in natural order");
+        }else if(phase==2){
+            if(now()-stageStarted<.14) return 0;
+            captureStage("tree-inline");
+            auto name=ui.find(child+".name");
+            if(dirs->width.value!=a.rail || !ui.find(album+".toggle") ||
+               !name || name->text.find("…")==string::npos ||
+               !a.trees.at(scrollRoot).expanded.count("海边") || !point(child,6))
+                return fail("album hover must leave the tree inline");
+        }else if(phase==3){
+            if(now()-stageStarted<.14) return 0;
+            captureStage("tree-float");
+            auto name=ui.find(child+".name");
+            if(!name || name->text!=treeName || a.treeHot!=child || dirs->width.value<=a.rail+40 ||
+               dirs->width.value>=(axis?axis->x:a.width-16) || !point(child,a.rail+38))
+                return fail("hover should reveal the whole folder name without filling the window");
+        }else if(phase==4){
+            if(a.treeHot!=child) return fail("pointer over the grid left the floating tree");
+            core::queueScrollInput(glfwGetCurrentContext(),0,-1);
+        }else if(phase==5){
+            auto arrow=ui.find(child+".toggle");
+            if(!arrow || !point(child+".toggle",arrow->x+8,true)) return fail("click nested disclosure");
+        }else if(phase==6){
+            if(now()-stageStarted<.14) return 0;
+            captureStage("tree-wide");
+            auto name=ui.find(leaf+".name");
+            if(!name || name->text.find("…")==string::npos || name->text.find("海风")!=0 ||
+               name->text.find("落日")==string::npos || dirs->width.value!=(axis?axis->x:a.width-16))
+                return fail("wide tree should stop at the scrollbar and preserve both ends of a name");
+            if(!click((prefix+"随拍/.toggle").c_str())) return fail("expand long tree");
+            a.prefs.dark=true;
+        }else if(phase==7){
+            auto bar=ui.find("dirs.seek");
+            if(!bar || dirs->width.value<=a.rail) return fail("long tree scrollbar");
+            movePointer(bar->x+5,dirs->y+bar->height.value/2);
+        }else if(phase==8){
+            if(now()-stageStarted<.12) return 0;
+            captureStage("tree-scroll");
+            if(a.treeHot!="dirs.seek" || dirs->width.value<=a.rail)
+                return fail("moving onto scrollbar collapsed the tree");
+            core::queueScrollInput(glfwGetCurrentContext(),0,-3);
+        }else if(phase==9){
+            static int step=0;
+            static float offset=0;
+            if(now()-stageStarted<.1) return 0;
+            const auto camera=prefix+"随拍/相机 6/";
+            if(step==0){offset=a.folderScroll;panelW=dirs->width.value;}
+            if(offset<=0 || a.folderScroll!=offset || panelW<=a.rail || dirs->width.value!=panelW ||
+               !ui.find("tree.panel") || !ui.find(camera))
+                return fail("keep the scrolled floating tree open through context clicks");
+            // All three clicks are beyond the fixed rail. Each lies to the
+            // left of the previous menu, over a distinct visible tree row.
+            if(step==0){
+                if(!point(camera,panelW*.6f,true,core::PointerButton::Right))
+                    return fail("right-click a nested folder in the wide tree");
+            }else if(step==1){
+                if(!menuItems(false) || a.folderTarget.path!="随拍/相机 6" ||
+                   !point(prefix+"随拍/",panelW*.4f,true,core::PointerButton::Right))
+                    return fail("right-click another row in the wide tree");
+            }else if(step==2){
+                if(!menuItems(false) || a.managedFolder.id!=scrollRoot || a.folderTarget.path!="随拍")
+                    return fail("one right-click must retarget the menu in the wide tree");
+                captureStage("tree-retarget");
+                if(!point(camera,a.rail+16,true)) return fail("cancel via a different tree row");
+            }else if(a.modal!=Modal::None || ui.find("folder.menu"))
+                return fail("left-clicking another tree row should dismiss its context menu only");
+            if(++step<=3){stageStarted=now();return 0;}
+            core::queueScrollInput(glfwGetCurrentContext(),0,24);
+        }else if(phase==10){
+            if(now()-stageStarted<.1) return 0;
+            if(a.folderScroll!=0 || !click((prefix+"随拍/.toggle").c_str()))
+                return fail("scroll back and fold long branch");
+            a.prefs.dark=false;
+            movePointer(10,10);
+        }else if(phase==11){
+            if(now()-stageStarted<.1) return 0;
+            if(!a.treeHot.empty() || dirs->width.value!=a.rail || !point(leaf,6,true))
+                return fail("leave tree and click in the deep indentation");
+        }else if(phase==12){
+            if(a.scope.path!="海边/"+treeName+"/"+deepName && now()-stageStarted<1) return 0;
+            if(a.scope.path!="海边/"+treeName+"/"+deepName || a.library.photos().size()!=8 ||
+               !click(other.c_str())) return fail("left edge of a nested row must open that folder");
+            movePointer(10,10);
+        }else if(phase==13){
+            if(!a.library.tree(otherRoot) && now()-stageStarted<2) return 0;
+            auto row=ui.find(other);
+            if(a.root!=otherRoot || !ui.find(leaf) || !row || row->onClick || !row->onContextMenu || ui.find(other+".toggle") ||
+               row->cursor!=eui::CursorShape::Arrow || !point(other,60,true))
+                return fail("a selected leaf album must only offer management");
+        }else if(phase==14){
+            if(now()-stageStarted<.12) return 0;
+            captureStage("tree-leaf");
+            if(a.trees.size()!=1 || a.trees.count(otherRoot) || ui.find("tree."+to_string(otherRoot)+"/.empty") ||
+               ui.find(other+".more") || !point(leaf,6,true))
+                return fail("reselecting a leaf must not insert a placeholder");
+        }else if(phase==15){
+            if(a.root==otherRoot && now()-stageStarted<1) return 0;
+            if(a.root!=scrollRoot || a.scope.path!="海边/"+treeName+"/"+deepName ||
+               a.library.photos().size()!=8 || !point(parent,6))
+                return fail("opening a nested row in another album");
+        }else if(phase==16){
+            auto row=ui.find(album);
+            if(!row || a.treeHot!=parent || dirs->width.value<=a.rail) return fail("floating album list");
+            panelW=dirs->width.value;
+            // Cross the four-pixel gap on a separate frame before the album row.
+            movePointer(panelW-31,dirs->y+row->y+row->height.value+2);
+        }else if(phase==17){
+            if(now()-stageStarted<.12) return 0;
+            if(a.treeHot!="dirs" || dirs->width.value!=panelW || !point(album,panelW-31))
+                return fail("popup closed in the gap below the album");
+        }else if(phase==18){
+            if(now()-stageStarted<.12) return 0;
+            auto row=ui.find(album);
+            if(!row || a.treeHot!=album+".toggle" || dirs->width.value!=panelW || ui.find(album+".more"))
+                return fail("hover at the right edge must retain the tree panel");
+            movePointer(panelW-31,dirs->y+row->y+20,true,core::PointerButton::Right);
+        }else if(phase==19){
+            static bool switched=false;
+            if(now()-stageStarted<.16) return 0;
+            if(!menuItems(true) || a.managedFolder.id!=(switched?otherRoot:scrollRoot) ||
+               dirs->width.value!=panelW || a.root!=scrollRoot || a.scope.path!="海边/"+treeName+"/"+deepName)
+                return fail("album menu from the floating panel must preserve the current folder");
+            if(!switched){
+                captureStage("tree-root");
+                if(!point(other,84,true,core::PointerButton::Right)) return fail("switch root album menu");
+                switched=true;
+                stageStarted=now();
+                return 0;
+            }
+            if(!click("menu.outside")) return fail("dismiss switched album menu");
+            movePointer(10,10);
+        }else if(phase==20){
+            if(!point(album,60,true)) return fail("click the album from a deep folder");
+        }else if(phase==21){
+            if(a.scope.active() || a.library.photos().size()!=48 || !ui.find(leaf) || !point(album,60,true))
+                return fail("returning to the album must keep the whole branch open");
+        }else if(phase==22){
+            if(a.trees.count(scrollRoot) || ui.find(parent) || !point(album,60,true))
+                return fail("only a second click on the album should collapse it");
+        }else if(phase==23){
+            if(ui.find(child) || !point(parent,68,true)) return fail("click a closed branch by name");
+        }else if(phase==24){
+            if(now()-stageStarted<.14) return 0;
+            captureStage("tree-select");
+            revision=a.library.revision;
+            if(a.scope.path!="海边" || a.library.photos().size()!=8 || ui.find(child) || !point(parent,68,true))
+                return fail("selecting a closed branch should open its photos only");
+        }else if(phase==25){
+            if(now()-stageStarted<.14) return 0;
+            captureStage("tree-expand");
+            if(a.scope.path!="海边" || a.library.revision!=revision || !point(child,6,true))
+                return fail("reselecting the folder should reveal its children without reloading");
+        }else if(phase==26){
+            revision=a.library.revision;
+            if(a.scope.path!="海边/"+treeName || ui.find(leaf) || !point(child,6,true))
+                return fail("a first click in the indentation must leave the nested branch closed");
+        }else if(phase==27){
+            if(a.scope.path!="海边/"+treeName || a.library.revision!=revision || !ui.find(leaf) || !point(parent,68,true))
+                return fail("a second click in the indentation should expand the nested branch");
+        }else if(phase==28){
+            revision=a.library.revision;
+            if(a.scope.path!="海边" || !ui.find(leaf) || !point(parent,68,true))
+                return fail("returning to an expanded parent must not close it");
+        }else if(phase==29){
+            if(a.scope.path!="海边" || a.library.revision!=revision || ui.find(child) || !point(parent,6,true))
+                return fail("reselecting a branch should fold it without reloading the photos");
+        }else if(phase==30){
+            if(a.library.revision!=revision || !ui.find(leaf) || !click("scope"))
+                return fail("reopening a branch should restore nested expansion");
+        }else if(phase==31){
+            if(!a.scope.directOnly || !a.library.photos().empty() || !point(album,60,true))
+                return fail("return to the album in direct mode");
+        }else if(phase==32){
+            if(!a.scope.path.empty() || !a.scope.directOnly || a.library.photos().size()!=8 ||
+               !ui.find(leaf) || !point(album,60,true)) return fail("preserve direct mode on return");
+        }else if(phase==33){
+            if(a.trees.count(scrollRoot) || ui.find(parent) || dirs->width.value!=a.rail || !a.scope.directOnly ||
+               !click(album.c_str())) return fail("collapse and reopen tree in direct mode");
+        }else if(phase==34){
+            static int step=0;
+            if(step==0){
+                auto row=ui.find(parent);
+                if(!row || !row->onContextMenu) return fail("tree context target");
+                movePointer(74,dirs->y+row->y+row->height.value/2,true,core::PointerButton::Right);
+                ++step;
+                stageStarted=now();
+                return 0;
+            }
+            if(step==1){
+                if(now()-stageStarted<.16) return 0;
+                captureStage("menu-tree");
+                if(!menuItems(false) || a.folderTarget.path!="海边" || !a.scope.path.empty() || ui.find(child))
+                    return fail("tree right-click must target a subfolder without selecting or expanding it");
+                press(Key::Escape);
+                if(a.modal!=Modal::None) return fail("escape from tree context menu");
+                movePointer(10,10);
+                ++step;
+                return 0;
+            }
+            if(!ui.find(parent) || !click(parent.c_str())) return fail("open a folder before hiding the tree");
+        }else if(phase==35){
+            if(a.scope.path!="海边" || !click("settings")) return fail("settings from a nested path");
+        }else if(phase==36){
+            if(!click("sidebar.tree") || a.prefs.sidebarTree || !a.trees.empty() || !a.treeHot.empty() ||
+               !click("settings.back")) return fail("disable an expanded tree");
+        }else{
+            if(a.library.tree(scrollRoot) && now()-stageStarted<2) return 0;
+            if(a.library.tree(scrollRoot) || ui.find(parent) || ui.find("tree.panel") || ui.find(album+".toggle") ||
+               a.scope.path!="海边" || !a.scope.directOnly || !ui.find("folder.card.0"))
+                return fail("hidden tree must preserve folder navigation");
+            auto card=ui.find("folder.card.0");
+            movePointer(grid->x+card->x+30,grid->y+card->y+30,true,core::PointerButton::Right);
         }
-        if(promotion==2){
-            if(!click(child.c_str()) || !click((child+".more").c_str())) return fail("reopen child");
-            ++promotion;
-            return 0;
+        if(++phase<=37){stageStarted=now();return 0;}
+    }
+    if(stage==114){
+        static int step=0;
+        static int promoted=0;
+        static int parentTab=-1;
+        const auto& excluded=a.library.excluded(scrollRoot);
+        const auto album="dir"+to_string(scrollRoot);
+        auto cardMenu=[&](int index=0){
+            auto grid=ui.find("grid"),card=ui.find("folder.card."+to_string(index));
+            if(!grid || !card || !card->onContextMenu) return false;
+            movePointer(grid->x+card->x+30,grid->y+card->y+30,true,core::PointerButton::Right);
+            return true;
+        };
+        if(step==0){
+            if(now()-stageStarted<.16) return 0;
+            captureStage("menu-card");
+            auto action=ui.find("menu.exclude");
+            if(!menuItems(false) || a.scope.path!="海边" || a.folderTarget.path!="海边/"+treeName ||
+               !action) return fail("exclude a child from the folder card menu");
+            movePointer(action->x+32,action->y+16,true);
+        }else if(step==1){
+            if(excluded.empty() && now()-stageStarted<2) return 0;
+            if(excluded.size()!=1 || excluded.front()!="海边/"+treeName ||
+               a.library.directories().count(excluded.front()) || !click("all"))
+                return fail("excluded subtree still appears in the directory index");
+        }else if(step==2){
+            if(a.root || a.library.photos().size()<40) return fail("all photos after exclusion");
+            for(const auto& photo:a.library.photos())
+                if(photo.path.find(deepName)!=string::npos) return fail("excluded photos leaked into all photos");
+            if(!albumMenu(scrollRoot)) return fail("manage exclusions from all photos");
+        }else if(step==3){
+            if(!menuItems(true) || !click("menu.excluded")) return fail("manage excluded paths");
+        }else if(step==4){
+            if(a.modal!=Modal::Excluded || !click("excluded.restore.0")) return fail("restore a single exclusion");
+        }else if(step==5){
+            if(!excluded.empty() && now()-stageStarted<2) return 0;
+            int restored=0;
+            for(const auto& photo:a.library.photos()) if(photo.path.find(deepName)!=string::npos) ++restored;
+            if(!excluded.empty() || restored!=8 || !ui.find("excluded.empty") || !click("dismiss"))
+                return fail("restore nested photos in all photos");
+        }else if(step==6){
+            if(!click(album.c_str())) return fail("return to album after restoring photos");
+        }else if(step==7){
+            const auto sequence=a.library.snapshot();
+            if(sequence->size()!=48) return fail("restored photo sequence");
+            int photo=0;
+            while(photo<int(sequence->size()) && (*sequence)[photo].name!="sample-0.jpg") ++photo;
+            if(photo==int(sequence->size())) return fail("top-level gallery fixture");
+            a.open({(*sequence)[photo].path,sequence,photo});
+            parentTab=a.active;
+            a.backToAlbum();
+            if(!click("scope")) return fail("browse restored folder cards");
+        }else if(step==8){
+            if(!a.scope.directOnly || !cardMenu()) return fail("right click a first-level folder card");
+        }else if(step==9){
+            if(!menuItems(false) || !click("menu.siblings")) return fail("exclude siblings command");
+        }else if(step==10){
+            if(now()-stageStarted<.16) return 0;
+            captureStage("exclude-siblings");
+            if(a.modal!=Modal::ExcludeSiblings || !excluded.empty() || !click("ok"))
+                return fail("exclude siblings only after confirmation");
+        }else if(step==11){
+            if(excluded.size()!=4 && now()-stageStarted<2) return 0;
+            const auto& t=a.tab();
+            if(!t.list || t.list->size()!=8 || t.index<0 || t.index>=8 || (*t.list)[t.index].path!=t.path)
+                return fail("existing gallery must keep the current photo and drop excluded neighbors");
+            for(const auto& p:*t.list)
+                if(fs::u8path(p.path).parent_path()!=scrollFolder) return fail("excluded photo in gallery");
+            if(excluded.size()!=4 || !a.children("").empty() || ui.find("folder.card.0") ||
+               a.library.photos().size()!=8 || !albumMenu(scrollRoot))
+                return fail("exclude siblings including the selected folder while preserving direct photos");
+        }else if(step==12){
+            if(!click("menu.excluded")) return fail("reopen exclusion manager");
+        }else if(step==13){
+            if(now()-stageStarted<.16) return 0;
+            captureStage("excluded-folders");
+            if(!ui.find("excluded.restore.3") || !click("excluded.all")) return fail("restore every sibling");
+        }else if(step==14){
+            if(!excluded.empty() && now()-stageStarted<2) return 0;
+            const auto& t=a.tab();
+            if(!t.list || t.list->size()!=48 || t.originalList || t.index<0 || t.index>=48 ||
+               (*t.list)[t.index].path!=t.path) return fail("restore the gallery and photo position");
+            if(!excluded.empty() || !ui.find("folder.card.3") || !click("dismiss"))
+                return fail("restore all folder cards");
+        }else if(step==15){
+            if(!cardMenu(1)) return fail("context menu after restoring a folder");
+        }else if(step==16){
+            static bool switched=false;
+            if(!switched){
+                if(!menuItems(false) || a.folderTarget.path!="2026" || !cardMenu(0))
+                    return fail("switch between folder cards by right-clicking");
+                switched=true;
+                return 0;
+            }
+            if(a.folderTarget.path!="2025" || !click("menu.add")) return fail("promote child to album");
+        }else if(step==17){
+            if(a.root==scrollRoot && now()-stageStarted<3) return 0;
+            promoted=a.root;
+            if(!promoted || promoted==scrollRoot || a.library.photos().size()!=10)
+                return fail("promoted album must open without duplicating its photos");
+            const auto sequence=a.library.snapshot();
+            a.open({sequence->front().path,sequence,0});
+            a.backToAlbum();
+            a.library.exclude(scrollRoot,"2025");
+        }else if(step==18){
+            if(excluded.empty() && now()-stageStarted<2) return 0;
+            const auto& parent=a.tabs.at(parentTab);
+            if(a.root!=promoted || a.library.photos().size()!=10 || !a.tab().list || a.tab().list->size()!=10 ||
+               !parent.list || parent.list->size()!=38 || !albumMenu(promoted))
+                return fail("parent exclusion must only trim the parent gallery");
+        }else if(step==19){
+            if(!click("folder.remove")) return fail("remove promoted album");
+        }else if(step==20){
+            if(!click("ok")) return fail("confirm removal of promoted album");
+        }else{
+            for(const auto& folder:a.library.folders()) if(folder.id==promoted) return 0;
+            if(a.tab().list || excluded.size()!=1 || !a.library.isExcluded(a.tab().path))
+                return fail("removed album no longer contributes its hidden subtree");
+            if(!albumMenu(scrollRoot)) return fail("reopen original album menu");
         }
-        if(promotion==3){
-            if(!ui.find("album.promote.t") || ui.find("album.promote.t")->text!="转到顶层相册" ||
-               !click("album.promote") || a.root!=promotedId) return fail("go to existing top level");
-            ++promotion;
-            return 0;
-        }
-        if(promotion==4){
-            a.folderScroll=0;
-            ++promotion;
-            return 0;
-        }
-        if(promotion==5){
-            if(!click(child.c_str()) || !click((child+".more").c_str())) return fail("return to child");
-            ++promotion;
-            return 0;
-        }
-        if(!click("album.exclude") || a.root!=tripId) return fail("exclude selected branch");
-    }else if(stage==96){
-        if(a.library.exclusions().size()!=1 || a.library.photos().size()!=1) return 0;
-        if(a.library.folder(nightId) || !click(("dir"+to_string(tripId)+".more").c_str()))
-            return fail("excluded child visible");
-    }else if(stage==97){
-        if(!click("album.exclusions")) return fail("open exclusion manager");
-    }else if(stage==98){
-        if(now()-stageStarted<.2) return 0;
-        captureStage("excluded");
-        if(!click(("restore."+to_string(nightId)).c_str())) return fail("restore exclusion");
-    }else if(stage==99){
-        if(!a.library.exclusions().empty() || a.library.photos().size()!=3) return 0;
-        press(Key::Escape);
-        const auto child="dir"+to_string(nightId);
-        if(!click(child.c_str()) || !click(("dir"+to_string(tripId)+".more").c_str()))
-            return fail("restored child not available");
-    }else if(stage==100){
-        if(!click("folder.remove")) return fail("remove entire tree");
-    }else if(stage==101){
-        if(now()-stageStarted<.15) return 0;
-        auto line=ui.find("modal.line1");
-        if(!line || line->text.find("3 个目录，3 张照片")==string::npos || !ui.find("remove.path.0")) return fail("removal summary");
-        captureStage("remove-tree");
-        if(!click("ok") || a.root) return fail("remove while viewing child");
-    }else if(stage==102){
-        if(a.library.sidebar().size()!=beforeImport+4) return 0;
-        if(a.library.folder(nightId) || !a.library.folder(outingId) || !a.library.folder(promotedId) ||
-           a.library.folder(promotedId)->total!=2 || !fs::exists(trip/"a.jpg"))
-            return fail("unexpected effects of tree removal");
-        if(a.isFavorite()) return fail("deleted favorite retained in an open tab");
-        a.activate(a.active);
-        press(Key::F);
-        a.backToAlbum();
-        a.library.remove(promotedId);
-        a.library.remove(outingId);
-    }else if(stage==103){
-        if(a.library.folders().size()!=beforeImport) return 0;
-        if(a.isFavorite()) return fail("failed toggle in a removed album restored the star");
-        a.receive({trip.u8string()});
-    }else if(stage==104){
-        if(a.modal!=Modal::AddAlbum) return 0;
-        press(Key::Up);
-        press(Key::Enter);
-        if(a.modal!=Modal::None || !a.library.choices.empty()) return fail("keyboard confirm");
-    }else if(stage==105){
-        if(a.library.busy || a.library.folders().size()!=beforeImport+1 || a.library.photos().size()!=1) return 0;
-        auto& folder=a.library.folders().back();
-        if(folder.mode!=Subfolders::Ignore || folder.id!=a.root || a.library.photos().front().root!=folder.id)
-            return fail("only current folder");
-        const auto& photo=a.library.photos().front();
-        a.open({photo.path,a.library.snapshot(),0});
-        if(a.library.isFavorite(photo.path) || a.isFavorite()) return fail("stale favorite after removing and re-adding the album");
-        a.closeTab(a.active);
-        a.browse(0,false);
-        a.library.remove(folder.id);
-    }else if(stage==106){
-        if(a.library.folders().size()!=beforeImport) return 0;
-        for(int i=0;i<8;i++) a.images.show(((i%2?trip:outing)/"a.jpg").u8string());
-        a.images.show({});
-        if(!savePngCopy(pixels,large.u8string())) return fail("new RGBA fixture");
-        a.open({large.u8string()});
-    }else if(stage==107){
-        if(!a.images.current.loaded || a.images.busy()) return 0;
-        fs::remove(trip/fs::u8path("夜景/断桥/b.jpg"));
-        fs::remove(trip/fs::u8path("夜景/断桥"));
-        for(const auto& folder:{trip,outing}){
-            const auto child=folder/(folder==trip?fs::u8path("夜景"):deep);
-            fs::remove(child/"a.jpg");
-            for(auto dir=child;dir!=folder;dir=dir.parent_path()) fs::remove(dir);
-            fs::remove(folder/"a.jpg");
-            fs::remove(folder);
-        }
-        fs::remove(scrollFolder);
-        if(a.images.current.path!=large.u8string() || !fs::remove(large)) return fail("latest photo");
-        press(Key::E);
-        if(!a.editing || a.editor.image().rgba!=pixels.rgba) return fail("edit offline original");
-        if(!a.editor.beginStroke(.5f,.5f,1,0xff0000,false)) return fail("paint on offline photo");
-        a.editor.endStroke();
-        a.changed=true;
-    }else if(stage==108){
-        if(!a.edited || readTexture(a.edited).rgba!=a.editor.image().rgba ||
-           readTexture(a.images.current.texture).rgba!=pixels.rgba) return fail("edited original in place");
-        press(Key::Z,true);
-    }else if(stage==109){
-        if(a.edited || a.dirty() || a.editor.image().rgba!=pixels.rgba) return fail("undo to original texture");
-        press(Key::Escape);
-        if(!savePngCopy({8193,1,vector<unsigned char>(8193*4,255)},large.u8string())) return fail("replace photo");
-        press(Key::E);
-        if(!a.editing || a.editor.image().rgba!=pixels.rgba) return fail("edit after replacement");
-        press(Key::Escape);
-        press(Key::F5);
-    }else if(stage==110){
-        if(!a.images.current.loaded) return 0;
-        if(!a.images.current.reduced() || a.images.current.info.width!=8193 ||
-           a.images.current.texture->descriptor().width!=8192) return fail("reloaded reduced preview");
-        press(Key::E);
-        if(a.editing || !fs::remove(large)) return fail("reduced preview is read only");
+        if(++step<=21){stageStarted=now();return 0;}
+    }else if(stage==115){
+        if(!click("folder.remove")) return fail("remove test album");
+    }else if(stage==116){
+        if(!click("ok")) return fail("confirm removal of test album");
+    }else if(stage==117){
+        if(a.root || a.prefs.position(scrollRoot,false).index!=-1) return fail("removed album position retained");
+        a.prefs.timeline=true;
+        a.changeTile(198);
+        fs::remove_all(scrollFolder);
         return 1;
     }
     stageStarted=now(); ++stage; requestUpdate(); return 0;

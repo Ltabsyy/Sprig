@@ -26,28 +26,24 @@ struct DecodeInfo {
     std::vector<int> delays; // Milliseconds per frame, including frame 0.
 };
 
-using CancelCheck = std::function<bool()>;
-
 // Keep one decoder on the stack of each image worker. Its native resources
 // belong to the calling thread and must be released before that thread exits.
 class Decoder {
 public:
+    using Cancel = std::function<bool()>;
     Decoder();
     ~Decoder();
-    // Pass an existing EXIF orientation (1..8) to avoid reopening the file.
-    // Zero lets the decoder look it up, including for one-shot decodes.
-    // Cancellation returns an empty bitmap and discards partial frame data.
     Bitmap decode(const std::string& path, int maxEdge = 0,
-                  DecodeInfo* info = nullptr, bool forDisplay = false, int orientation = 0,
-                  const CancelCheck& cancel = {});
+                  DecodeInfo* info = nullptr, bool forDisplay = false, const Cancel& cancel = {});
+    // Uncropped, native reduced decode for large photos only. An empty
+    // result means the viewer should go directly to the normal decode.
+    Bitmap quickView(const std::string& path, DecodeInfo& info);
     Bitmap thumbnail(const std::string& path, int edge, bool* preview = nullptr);
 private:
     struct Backend;
     std::unique_ptr<Backend> backend;
-    enum class Mode { Normal, Display, Thumbnail };
     Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info,
-                      Mode mode, int orientation = 0, bool* preview = nullptr,
-                      const CancelCheck& cancel = {});
+                      bool display, bool square, bool* preview = nullptr, const Cancel& cancel = {});
 };
 
 // UTF-8 paths. maxEdge = 0 requests full resolution. Failure returns an empty bitmap.

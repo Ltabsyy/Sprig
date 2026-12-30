@@ -3,13 +3,13 @@
 #include "profile.hpp"
 #include "codec.hpp"
 #include "core/render/render_backend.h"
-#include "eui/platform.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +21,7 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #else
+#include "eui/platform.h"
 #include <sys/stat.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -45,7 +46,7 @@ void startupError(const std::string& message){
     std::fprintf(stderr,"%s\n",message.c_str());
 #endif
 }
-std::string defaultProfile(){
+Profile defaultProfile(){
     fs::path executable;
 #ifdef _WIN32
     std::wstring buffer(32768,L'\0');
@@ -60,7 +61,7 @@ std::string defaultProfile(){
     std::error_code ec;
     executable=fs::read_symlink("/proc/self/exe",ec);
 #endif
-    return createProfileDirectory(executable.parent_path());
+    return chooseProfile(executable.parent_path());
 }
 std::string picturesFolder(){
 #ifdef _WIN32
@@ -68,16 +69,6 @@ std::string picturesFolder(){
 #else
     if(auto home=std::getenv("HOME")) return (fs::path(home)/"Pictures").u8string();
     return {};
-#endif
-}
-bool openFolder(const std::string& path){
-    std::error_code ec;
-    const auto dir=fs::u8path(path);
-    if(!dir.is_absolute() || !fs::is_directory(dir,ec)) return false;
-#ifdef _WIN32
-    return reinterpret_cast<std::intptr_t>(ShellExecuteW(nullptr,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32;
-#else
-    return eui::platform::openUrl(path);
 #endif
 }
 std::vector<std::string> arguments(int argc,char** argv){
@@ -134,6 +125,29 @@ std::string humanSize(std::uint64_t bytes){
 }
 static GLFWwindow* window=nullptr;
 static bool (*mayClose)()=nullptr;
+bool openFolder(const std::string& path){
+    if(path.empty() || path.find('\0')!=std::string::npos) return false;
+    fs::path dir;
+    try {dir=fs::u8path(path);}
+    catch(const std::exception&){return false;}
+    std::error_code ec;
+    if(!dir.is_absolute() || !fs::is_directory(dir,ec)) return false;
+#ifdef _WIN32
+    // EUI's Windows URL launcher uses the ANSI shell API. Pass the directory
+    // directly to the wide shell API so spaces and non-ASCII names survive.
+    dir.make_preferred();
+    SHELLEXECUTEINFOW request{};
+    request.cbSize=sizeof(request);
+    request.fMask=SEE_MASK_FLAG_NO_UI;
+    request.hwnd=window?glfwGetWin32Window(window):nullptr;
+    request.lpVerb=L"open";
+    request.lpFile=dir.c_str();
+    request.nShow=SW_SHOWNORMAL;
+    return ShellExecuteExW(&request)!=FALSE;
+#else
+    return eui::platform::openUrl(dir.u8string());
+#endif
+}
 float scaleFactor(){
     float x=1,y=1;
     if(window) glfwGetWindowContentScale(window,&x,&y);

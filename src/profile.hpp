@@ -4,7 +4,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace sprig {
 enum class SortKey { Modified, Name };
@@ -20,14 +22,10 @@ struct AlbumPosition {
 };
 
 struct Preferences {
-    static constexpr int railMin = 196, railDefault = 240, railMax = 340;
-    static constexpr int tileMin = 32, tileDefault = 198, tileMax = 384;
-    int railWidth = railDefault;
-    int tile = tileDefault;
-    bool grouped = false, timeline = false, collapsed = false;
-    bool dark = false, showNames = false;
+    int tile = 198;
+    bool grouped = true, timeline = true, collapsed = false;
+    bool dark = false, showNames = false, sidebarTree = false;
     Order order;
-    void setTile(int size);
     AlbumPosition& position(int root, bool favorites);
     void forgetAlbum(int root);
     bool load(const std::filesystem::path& folder);
@@ -37,6 +35,15 @@ private:
     std::map<std::pair<int,int>,AlbumPosition> positions;
 };
 
-// Return the UTF-8 path of SprigData next to the executable, or empty on failure.
-std::string createProfileDirectory(const std::filesystem::path& executableDir);
+struct LegacyAlbum {
+    Preferences prefs;
+    std::vector<std::string> roots, favorites;
+};
+
+struct Profile {
+    std::string folder;
+    std::shared_ptr<const LegacyAlbum> legacy;
+};
+// An empty result means no usable executable-relative directory.
+Profile chooseProfile(const std::filesystem::path& executableDir);
 } // namespace sprig

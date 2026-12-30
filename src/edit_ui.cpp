@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
-#include "formats.hpp"
 #include <GLFW/glfw3.h>
 #include <cmath>
 
@@ -16,13 +15,14 @@ void Sprig::edit(){
     if(active<0 || editing) return;
     fullscreen(false);
     auto& p=images.current;
-    if(!p.texture){notice("请先等待图片载入");return;}
-    if(p.info.vectorImage || imageExtension(fs::u8path(p.path))=="gif" || p.reduced()){
+    if(!p.loaded || !p.bitmap || !p.texture){notice("请先等待图片载入");return;}
+    auto ext=fs::u8path(p.path).extension().u8string();
+    for(auto& c:ext) if(c>='A'&&c<='Z') c+=32;
+    if(ext==".gif" || ext==".svg" || p.bitmap.width!=p.info.width || p.bitmap.height!=p.info.height){
         notice("动图、矢量图和缩小的预览仅供查看");return;
     }
-    try {editor.reset(readTexture(p.texture));}catch(...){notice("内存不足，无法编辑");return;}
-    if(!editor.image()){notice("无法读取原图像素，请重新载入图片");return;}
-    tab().turns=0;tab().reset();selection={};editing=true;
+    try {editor.reset(p.bitmap);}catch(...){notice("内存不足，无法编辑");return;}
+    tab().turns=0;tab().reset();selection={};editing=true;changed=true;
     tool=Tool::Crop;
 }
 void Sprig::finish(){
@@ -69,7 +69,7 @@ void Sprig::zoom(float factor,float x,float y){
     t.dx=x+(t.dx-x)*z/t.zoom;
     t.dy=y+(t.dy-y)*z/t.zoom;
     t.zoom=z;
-    t.preview();
+    t.previewUntil=now()+.12;
 }
 void Sprig::undo(bool redo){
     if(selection){if(!redo) selection={};return;}
@@ -88,7 +88,7 @@ void Sprig::setTool(Tool t){
 void Sprig::tools(Ui& u,float footerY,float right){
     const bool narrow=width-rail<690;
     float x=rail+12,y=66;
-    auto choose=[&](Tool t,const string& glyph,const string& title){
+    auto choose=[&](Tool t,string glyph,string title){
         const float w=narrow?38.f:t==Tool::Mosaic?96.f:78.f;
         button(u,"tool."+glyph,glyph,narrow?"":title,x,y,w,34,[this,t]{setTool(t);},tool==t?Selected:Normal);
         if(narrow) hint(u,"tool."+glyph,title);

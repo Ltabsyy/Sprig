@@ -61,8 +61,7 @@ void Sprig::viewer(Ui& u){
     tabsBar(u);
     if(active<0){welcome(u,true);return;}
     if(editing && changed){
-        if(editor.dirty()) edited=upload(editor.image(),edited);
-        else edited.reset();
+        edited=upload(editor.image(),edited);
         ++generation;changed=false;
     }
     const float space=width-rail;
@@ -85,10 +84,10 @@ void Sprig::viewer(Ui& u){
     float percent=100*tab().zoom*fit*dpi;
     char percentLabel[32];
     std::snprintf(percentLabel,sizeof percentLabel,percent<10?"%.2f%%":"%.0f%%",percent);
-    button(u,"less.zoom","minus","",x,y,key,34,[this]{zoom(1/Tab::zoomStep);});
-    button(u,"actual","",percentLabel,x+key,y,percentWidth,34,[this]{actualPixels();});
+    button(u,"less.zoom","minus","",x,y,key,34,[this]{zoom(1/1.18f);});
+    button(u,"actual","",percentLabel,x+key,y,percentWidth,34,[this]{tab().reset();tab().zoom=1/(fit*dpi);});
     hint(u,"actual","实际像素  1");
-    button(u,"more.zoom","plus","",zoomEnd-key,y,key,34,[this]{zoom(Tab::zoomStep);});
+    button(u,"more.zoom","plus","",zoomEnd-key,y,key,34,[this]{zoom(1.18f);});
     box(u,"v.rule",zoomEnd+(tight?6:10),y+7,1,20,theme.line);
     if(!editing){
         button(u,"rotate","rotate","",fitX-step,y,key,34,[this]{rotate(1);});
@@ -164,7 +163,7 @@ void Sprig::viewerActions(Ui& u,float y,float right){
     const float group=compact?3*iconWidth+8:t.list?fullActions:74+4+74;
     float x=left+std::max(0.f,std::min((width-rail-group)/2-12,room-group));
     const auto& p=images.current;
-    if(x-left>190 && p.loaded){
+    if(x-left>190 && p.texture){
         const auto text=dimensions(p.info.width,p.info.height)+"   ·   "+humanSize(p.bytes);
         label(u,"size",text,left+4,y-1,x-left-12,36,13,theme.gray);
     }
@@ -185,9 +184,10 @@ void Sprig::viewerActions(Ui& u,float y,float right){
 void Sprig::canvas(Ui& u,float w,float h,float top){
     auto& t=tab();
     auto& p=images.current;
+    const auto& b=editing?editor.image():p.bitmap;
     const bool full=frame.fullscreen();
     bool turned=t.turns%2!=0;
-    int bw=editing?editor.image().width:p.info.width, bh=editing?editor.image().height:p.info.height;
+    int bw=editing?b.width:p.info.width, bh=editing?b.height:p.info.height;
     int iw=std::max(1,turned?bh:bw),ih=std::max(1,turned?bw:bh);
     const float padding=full?0:42;
     fit=std::max(.00001f,std::min((w-padding)/iw,(h-padding)/ih));
@@ -220,7 +220,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             }
             u.rect("animate").size(1,1).color(clear).onFrame([](float){}).build();
         }
-        const auto& source=editing && editor.dirty()?edited:p.texture;
+        const auto& source=editing?edited:p.texture;
         if(!source){
             label(u,"loading",p.loaded?"无法读取这张图片":"正在载入…",0,h/2-19,w,38,15,full?darkPalette.gray:theme.gray,400,Align::Center);
             return;
@@ -265,7 +265,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             auto [x,y]=cursorPosition();
             zoom(std::pow(1.14f,std::clamp(wheel(e,60)/60,-4.f,4.f)),x-rail-w/2,y-top-h/2);
         })
-        .onFileDrop(dropHandler())
+        .onFileDrop([this](auto& e,auto&){drop(e);})
         .onGesture([this](auto& e){frame.pointerActivity();if(e.scale>0) zoom(float(e.scale));})
         .onPress([=](auto& e,auto&){
             frame.pointerActivity();
@@ -289,7 +289,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             frame.pointerActivity();
             if(!editing || tool==Tool::Move || e.button==eui::PointerButton::Middle){
                 tab().dx+=float(e.deltaX)/dpi;tab().dy+=float(e.deltaY)/dpi;
-                tab().preview();
+                tab().previewUntil=now()+.12;
                 return;
             }
             auto [x,y]=point(e.x,e.y);
@@ -326,8 +326,8 @@ void Sprig::properties(Ui& u,float panel,float h){
     if(!ext.empty()) ext.erase(0,1);
     for(auto& c:ext) c=char(std::toupper((unsigned char)c));
     fields.emplace_back("尺寸",dimensions(p.info.width,p.info.height));
-    if(p.reduced())
-        fields.emplace_back("预览尺寸",dimensions(p.texture->descriptor().width,p.texture->descriptor().height));
+    if(!p.info.vectorImage && p.bitmap && (p.bitmap.width<p.info.width || p.bitmap.height<p.info.height))
+        fields.emplace_back("预览尺寸",dimensions(p.bitmap.width,p.bitmap.height));
     fields.emplace_back("格式",ext=="JPG"?"JPEG":ext);
     fields.emplace_back("大小",humanSize(p.bytes));
     fields.emplace_back("修改时间",p.modified);

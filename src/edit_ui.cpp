@@ -13,7 +13,7 @@ std::pair<int,int> outputSize(const Bitmap& image,const Crop& selection){
 }
 }
 void Sprig::edit(){
-    if(active<0 || editing) return;
+    if(active<0 || editing || images.video.active()) return;
     fullscreen(false);
     auto& p=images.current;
     if(!p.texture){notice("请先等待图片载入");return;}

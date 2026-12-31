@@ -1,6 +1,6 @@
 # 枝头 Sprig
 
-**把文件夹拖进来，就能按相册翻照片。** 原图留在原处，收藏和相册名称保存在本机。无需账号，也无需上传照片。
+**把文件夹拖进来，就能按相册翻照片、看视频。** 原文件留在原处，收藏和相册名称保存在本机。无需账号，也无需上传照片。
 
 [下载 Windows 版](https://github.com/Ltabsyy/Sprig/releases) · [使用指南](docs/guide.md) · [数据与备份](docs/data.md) · [文档库](docs/README.md)
 
@@ -8,12 +8,13 @@
 
 ## 从一个文件夹开始
 
-将 Windows 版解压到可写目录，双击 `Sprig.exe`。拖入一个或多个照片文件夹，或点左栏“相册”旁的加号。只想打开几张图片时，按 `Ctrl+O` 即可。
+将 Windows 版解压到可写目录，双击 `Sprig.exe`。拖入一个或多个照片文件夹，或点左栏“相册”旁的加号。只想临时打开照片或视频时，按 `Ctrl+O` 即可。
 
 - **按文件夹看**　“仅本层”先列出子相册封面，再显示当前目录里的照片。切到“包含下层”，就能把旅途中的照片放在一起看。
 - **按时间找**　搜索文件名、相册名、路径或日期。开启智能日期分组和时间轴后，照片密集的日期会获得更多空间。
 - **接着上次看**　每个相册分别记住浏览位置。打开一张照片，连翻十几张再返回，网格仍停在出发的地方。
-- **放心编辑**　裁剪、旋转、涂鸦和马赛克都可以撤销。保存时另存 PNG 副本，保留原图。
+- **看本地视频**　缩略图上可以看到时长。按空格暂停、拖动进度条定位、按 `M` 静音。支持常见的 MP4、MOV、WebM、MKV 等[视频格式](docs/video.md)。
+- **放心编辑照片**　裁剪、旋转、涂鸦和马赛克都可以撤销。保存时另存 PNG 副本，保留原图。
 
 ## 目录再深，也能看清相册名
 
@@ -35,7 +36,7 @@
 
 ## 平台与开发
 
-Windows x64 版为单文件程序，建议使用 Windows 10/11 和支持 OpenGL 3.3 的显卡驱动。程序使用 C++17、[EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 和 SQLite。Linux 与 macOS 有源码构建路径，本版尚未完成这两个平台的原生验收。
+Windows x64 版为单文件程序，建议使用 Windows 10/11 和支持 OpenGL 3.3 的显卡驱动。程序使用 C++17、[EUI-NEO](https://github.com/sudoevolve/EUI-NEO)、SQLite 和精简构建的 FFmpeg 9.1。Linux 与 macOS 有源码构建路径，本版尚未完成这两个平台的原生验收。
 
 [构建与打包](docs/build.md) · [架构](docs/architecture.md) · [测试与性能](docs/testing.md) · [格式限制](docs/data.md#图像格式)
 
@@ -45,6 +46,6 @@ Windows x64 版为单文件程序，建议使用 Windows 10/11 和支持 OpenGL 
 - [Janwrice / Sprig](https://github.com/Janwrice/Sprig)　Janwrice（Jws），合作开发
 - ChatGPT　开发助手
 
-本项目采用 [MIT 许可](LICENSE)。发行包附带第三方声明和 [FreeType 许可](LICENSES/FTL.txt)。
+本项目采用 [MIT 许可](LICENSE)。发行包附带第三方声明、[FreeType 许可](LICENSES/FTL.txt) 和 [LGPL 2.1](LICENSES/LGPL-2.1.txt)。FFmpeg 部分适用 LGPL 2.1 或更高版本。[源码与重新链接说明](docs/video.md#ffmpeg-源码与重新链接)。
 
 Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved.

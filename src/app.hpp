@@ -71,7 +71,7 @@ struct Tab {
 struct Options {
     string profile, snapshot;
     vector<string> files, folders;
-    bool properties=false, continuous=false, edit=false;
+    bool properties=false, continuous=false, edit=false, silentDevice=false;
 };
 enum class Modal { None, Settings, AlbumMenu, RenameAlbum, Exclusions, ExcludeMany, Remove, Unsaved, Date };
 enum class Tool { Move, Crop, Pen, Mosaic };
@@ -99,6 +99,7 @@ struct WindowFrame {
     bool lostMonitor() const;
     bool pointerActivity();
     void updateCursor(Ui&);
+    bool cursorVisible() const;
     float inset() const {return native?3*buttonWidth:0;}
     void paint(Ui&,float width);
 private:
@@ -136,6 +137,9 @@ struct Sprig {
     void openCalendar();
     void calendar(Ui&);
     void viewer(Ui&);
+    void videoCanvas(Ui&,float w,float h,float top);
+    void videoControls(Ui&);
+    void setVolume(int level,bool muted);
     void fullscreen(bool enable);
     void tabsBar(Ui&);
     void viewerActions(Ui&,float y,float right);
@@ -230,6 +234,7 @@ struct Sprig {
     vector<Tab> tabs;
     int active=-1, firstTab=0, gifFrame=0;
     double gifTime=0, lastClick=0;
+    double scrub=-1;
     float infoScroll=0, fit=1;
     struct {float zoom=1, dx=0, dy=0;} windowedView;
     bool editing=false;

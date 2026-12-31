@@ -41,6 +41,9 @@ int main(){
     assert(!opts.load(expected) && opts.railWidth==240);
     assert(!opts.showNames && !opts.grouped && !opts.timeline && !opts.sidebarTree);
     assert(opts.tile==198);
+    assert(opts.volume==70 && !opts.muted);
+    opts.volume=41;
+    opts.muted=true;
     opts.setTile(500);
     assert(opts.tile==384);
     opts.collapsed=true;
@@ -60,6 +63,7 @@ int main(){
     assert(createProfileDirectory(portable)==expected.u8string());
     Preferences restored;
     assert(restored.load(expected) && restored.tile==88 && restored.showNames && restored.dark);
+    assert(restored.volume==41 && restored.muted);
     assert(restored.grouped && restored.timeline && restored.sidebarTree);
     assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed && restored.railWidth==306);
     assert(restored.position(17,false).offset==-.6875f);

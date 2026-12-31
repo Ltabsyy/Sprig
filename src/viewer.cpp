@@ -47,7 +47,7 @@ void Sprig::tabsBar(Ui& u){
                 if(e.button==eui::PointerButton::Middle) check([this,i]{closeTab(i);});
                 else if(active!=i) go(i);
             }).build();
-        icon(u,id+".file","image",x+10,22,16,i==active?theme.green:theme.gray);
+        icon(u,id+".file",isVideo(name)?"video":"image",x+10,22,16,i==active?theme.green:theme.gray);
         label(u,id+".name",(i==active&&dirty()?"●  ":"")+name,x+31,10,tw-72,40,13,theme.ink,i==active?550:400);
         button(u,id+".close","close","",x+tw-39,15,29,30,[this,i]{check([this,i]{closeTab(i);});});
     }
@@ -70,9 +70,11 @@ void Sprig::viewer(Ui& u){
     const float top=editing?110:60;
     const float strip=!editing && tab().list && tab().list->size()>1?(height<560?64.f:82.f):0.f;
     const float canvasHeight=std::max(60.f,height-top-56-strip);
-    canvas(u,space-panel,canvasHeight,top);
+    if(images.video.active()) videoCanvas(u,space-panel,canvasHeight,top);
+    else canvas(u,space-panel,canvasHeight,top);
     if(panel) properties(u,panel,canvasHeight);
     if(strip) gallery(u,height-56-strip,strip);
+    if(images.video.active()){videoControls(u);return;}
     const bool tight=!editing && space<600;
     const float key=tight?30:34,percentWidth=tight?61:69,step=tight?32:38;
     const float last=width-(tight?12:16)-key;
@@ -141,6 +143,10 @@ void Sprig::gallery(Ui& u,float top,float h){
             else {
                 box(u,id+".bg",x,y,side,side,theme.paper,6);
                 icon(u,id+".placeholder","image",x+(side-18)/2,y+(side-18)/2,18,theme.gray);
+            }
+            if(isVideo(p.name)){
+                box(u,id+".tag",x+3,y+3,18,18,rgb(0x0a1611,.74f),5);
+                icon(u,id+".play","play",x+5,y+5,14,white);
             }
             if(index==t.index){
                 u.rect(id+".outline").position(x-2,y-2).size(side+4,side+4).radius(8).color(clear).border(2,theme.green).build();
@@ -326,6 +332,19 @@ void Sprig::properties(Ui& u,float panel,float h){
     if(!ext.empty()) ext.erase(0,1);
     for(auto& c:ext) c=char(std::toupper((unsigned char)c));
     fields.emplace_back("尺寸",dimensions(p.info.width,p.info.height));
+    if(images.video.active()){
+        const auto& meta=images.video.info;
+        if(meta.duration>0) fields.emplace_back("时长",videoTime(std::round(meta.duration)));
+        if(!meta.codec.empty()) fields.emplace_back("视频编码",meta.codec);
+        if(meta.fps>0){
+            char rate[32];
+            std::snprintf(rate,sizeof rate,"%.2f fps",meta.fps);
+            fields.emplace_back("帧率",rate);
+        }
+        if(meta.angle) fields.emplace_back("旋转",to_string(meta.angle)+"°");
+        if(meta.hdr) fields.emplace_back("色彩","HDR 转 SDR");
+        fields.emplace_back("音频",meta.audio.empty()?"无音轨":meta.audio+(meta.silent?"（无法播放）":""));
+    }
     if(p.reduced())
         fields.emplace_back("预览尺寸",dimensions(p.texture->descriptor().width,p.texture->descriptor().height));
     fields.emplace_back("格式",ext=="JPG"?"JPEG":ext);
@@ -340,7 +359,7 @@ void Sprig::properties(Ui& u,float panel,float h){
     u.stack("props.body").position(x,top+48).size(panel,area).clip().content([&]{
         label(u,"filename",fs::u8path(p.path).filename().u8string(),18,-infoScroll,panel-35,32,15,theme.ink,600);
         for(int i=0;i<=int(fields.size());i++){
-            if(i==basic){
+            if(i==basic && !images.video.active()){
                 box(u,"meta.line",18,offset+6-infoScroll,panel-36,1,theme.line);
                 label(u,"meta.title","拍摄信息",18,offset+14-infoScroll,panel-36,34,15,theme.green,600);
                 offset+=53;

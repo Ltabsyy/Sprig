@@ -48,7 +48,8 @@ inline bool contains(const fs::path& parent, const fs::path& child) {
 
 inline bool supported(const fs::path& file) {
     const auto ext = imageExtension(file);
-    return std::find(imageExtensions.begin(), imageExtensions.end(), ext) != imageExtensions.end();
+    return std::find(imageExtensions.begin(), imageExtensions.end(), ext) != imageExtensions.end() ||
+           std::find(videoExtensions.begin(), videoExtensions.end(), ext) != videoExtensions.end();
 }
 
 struct FileStamp {

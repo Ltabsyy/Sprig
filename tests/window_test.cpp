@@ -1467,7 +1467,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
     }else if(stage==145){
         if(now()-stageStarted<.15) return 0;
         auto line=ui.find("modal.line1");
-        if(!line || line->text.find("4 个目录，4 张照片")==string::npos || !ui.find("remove.path.0"))
+        if(!line || line->text.find("4 个目录，4 项")==string::npos || !ui.find("remove.path.0"))
             return fail("removal summary");
         captureStage("remove-tree");
         if(!click("ok") || a.root) return fail("remove while viewing child");

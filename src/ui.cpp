@@ -126,6 +126,10 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
         {"crop","M6 2v16h16M2 6h16v16"},
         {"undo","M9 5L3 11L9 17M3 11h12q6 0 6 7"},{"redo","M15 5l6 6-6 6M21 11H9q-6 0-6 7"},
         {"check","M4 12l5 5L20 6"},{"pause","M8 5v14M16 5v14"},{"play","M7 4l12 8-12 8z"},
+        {"video","M3 5h12v14H3z M15 10l6-4v12l-6-4"},
+        {"sound","M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6 M19 6q6 6 0 12"},
+        {"silent","M3 9h4l5-4v14l-5-4H3z M16 10l5 5 M21 10l-5 5"},
+        {"shrink","M21 10h-7V3M14 10l7-7M3 14h7v7M10 14l-7 7"},
         {"date","M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4 M8 15h3"}
     };
     auto i=glyphs.find(name=="love"?"heart":name);
@@ -321,7 +325,8 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
         tree.hot.clear();
         rail=0;
         sidebarSplitter(u);
-        canvas(u,width,height,0);
+        if(images.video.active()) videoCanvas(u,width,height,0);
+        else canvas(u,width,height,0);
         frame.updateCursor(u);
         images.finishFrame();
         return;
@@ -361,7 +366,7 @@ void Sprig::sidebar(Ui& u){
     auto nav=[&](const string& id,const string& glyph,const string& text,float y,bool selected,Action action){
         button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action=std::move(action)]{check(action);},selected?Selected:Normal,Align::Left);
     };
-    nav("all","grid","所有照片",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
+    nav("all","grid","全部照片和视频",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
     nav("favorites","heart","我的收藏",119,!viewing&&favorites,[this]{browse(0,true);});
     box(u,"sep",19,178,rail-38,1,theme.line);
     if(!slim) label(u,"folders","相册",24,186,110,40,13,theme.gray,500);
@@ -371,19 +376,19 @@ void Sprig::sidebar(Ui& u){
     if(library.busy){
         string title=library.paused?"继续扫描":"暂停扫描";
         button(u,"pause",library.paused?"play":"pause",slim?"":title,12,height-164-shift,rail-24,34,[this]{library.pause(!library.paused);},Normal,Align::Left);
-        if(!slim) label(u,"count","已检查 "+to_string(library.scanned)+" 张",
+        if(!slim) label(u,"count","已检查 "+to_string(library.scanned)+" 项",
                         23,height-133,rail-40,22,12,theme.green);
     }
-    nav("view","image","查看图片",height-100-shift,viewing,[this]{if(!viewing) activate(active);});
+    nav("view","image","查看文件",height-100-shift,viewing,[this]{if(!viewing) activate(active);});
     button(u,"settings","settings",slim?"":"设置",12,height-54,slim?40:rail-72,41,[this]{modal=Modal::Settings;},Normal,Align::Left);
     float tx=rail-52,ty=height-54-shift;
     button(u,"theme",prefs.dark?"sun":"moon","",tx,ty,40,41,[this]{prefs.dark=!prefs.dark;saveSettings();});
     hint(u,"theme",prefs.dark?"切换到浅色":"切换到深色");
     hint(u,"collapse",slim?"展开侧栏":"收起侧栏");
     if(slim){
-        hint(u,"all","所有照片");
+        hint(u,"all","全部照片和视频");
         hint(u,"favorites","我的收藏");
-        hint(u,"view","查看图片");
+        hint(u,"view","查看文件");
         hint(u,"settings","设置");
     }
 }
@@ -397,8 +402,8 @@ void Sprig::welcome(Ui& u,bool files){
         icon(u,"empty.pic","image",center-17,top+16,34,theme.green);
     } else artwork(u,"empty.cards",postcards,center-artSize/2,top-(artSize-artHeight)/2,artSize);
     top+=artHeight+12;
-    label(u,"empty.title",files?"还没有打开图片":"把照片带到枝头",rail,top,width-rail,40,24,theme.ink,700,Align::Center);
-    label(u,"empty.desc",files?"可以一次选择多张图片，在标签页之间切换。":"选择或拖入文件夹，照片会留在原来的位置。",rail,top+42,width-rail,30,14,theme.gray,400,Align::Center);
+    label(u,"empty.title",files?"还没有打开照片或视频":"把照片带到枝头",rail,top,width-rail,40,24,theme.ink,700,Align::Center);
+    label(u,"empty.desc",files?"可以一次选择多个文件，在标签页之间切换。":"选择或拖入文件夹，照片和视频会留在原来的位置。",rail,top+42,width-rail,30,14,theme.gray,400,Align::Center);
     if(files){
         button(u,"choose","plus","选择文件",center-61,top+92,122,42,[this]{pick(false);},Primary);
         label(u,"shortcut","Ctrl + O",rail,top+141,width-rail,28,12,theme.gray,400,Align::Center);
@@ -481,12 +486,12 @@ void Sprig::dialog(Ui& u){
         toggle("timeline","显示时间轴"+note,146,prefs.timeline);
         toggle("sidebarTree","侧栏文件树",188,prefs.sidebarTree);
         y+=84;
-        label(u,"size.pref","缩略图 "+to_string(prefs.tile)+" px  ·  每行 "+to_string(columns)+" 张",x+24,y+147,w-142,34);
+        label(u,"size.pref","缩略图 "+to_string(prefs.tile)+" px  ·  每行 "+to_string(columns)+" 项",x+24,y+147,w-142,34);
         button(u,"default","","恢复默认",x+w-106,y+147,82,34,[this]{prefs.setTile(Preferences::tileDefault);saveSettings();},Soft);
         box(u,"modal.rule",x+24,y+200,w-48,1,theme.line);
         artwork(u,"about.logo",logo,x+22,y+220,43);
         label(u,"about.name",string("枝头 Sprig  ")+version,x+78,y+213,w-98,27,16,theme.green,600);
-        label(u,"about.license","MIT License    ·    EUI-NEO",x+78,y+239,w-98,24,12,theme.gray);
+        label(u,"about.license","MIT License   ·   EUI-NEO   ·   FFmpeg 9.1 (LGPL 2.1+)",x+78,y+239,w-98,24,12,theme.gray);
         label(u,"authors","Ltabsyy    ·    Janwrice (Jws)    ·    ChatGPT",x+24,y+270,w-50,29,13);
         static const string repository="github.com/Ltabsyy/Sprig";
         label(u,"link.title",repository,x+24,y+300,w-55,30,13,theme.green);
@@ -496,10 +501,10 @@ void Sprig::dialog(Ui& u){
         for(int i=0;i<int(lines.size());++i)
             label(u,"remove.path."+to_string(i),lines[i],x+24,y+58+20*i,w-48,21,13,theme.gray);
         y+=extra;
-        const auto count=to_string(managedFolder.nodes)+" 个目录，"+to_string(managedFolder.indexed)+" 张照片";
+        const auto count=to_string(managedFolder.nodes)+" 个目录，"+to_string(managedFolder.indexed)+" 项";
         const bool hidden=managedFolder.hidden || managedFolder.nodes>managedFolder.descendants+1;
         label(u,"modal.line1",remove?"共 "+count+(hidden?"（含已排除项）":""):"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
-        label(u,"modal.line2",remove?"原图会保留。仅移除其他相册未收录的照片索引和收藏。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
+        label(u,"modal.line2",remove?"原文件会保留。仅移除其他相册未收录的索引和收藏。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
         button(u,"cancel","","取消",x+20,y+146,68,36,dismiss,Soft);
         if(!remove) button(u,"discard","","放弃修改",x+w-206,y+146,85,36,[this]{
             auto next=std::move(after); modal=Modal::None; finish(); if(next) next();

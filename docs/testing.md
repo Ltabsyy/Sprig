@@ -20,9 +20,11 @@ ctest --test-dir build-sprig-ninja -R "library|profile|layout" --output-on-failu
 | `layout` | 图片行、日期分组、按需日期索引、时间轴、卡片位置 |
 | `codec`、`portable_codec` | 原生和便携解码、取消重试、方向、透明度、sRGB 灰阶、动画和编辑。后者仅在 Windows 单独构建 |
 | `exif` | 图像元数据、方向及边界条件 |
+| `video` | H.264、VP8、Vorbis、无音轨、封面、定位、暂停、重播、取消和损坏或不支持的片源 |
+| `video_window` | 混合相册、时长、视频属性、静音、进度条、全屏控件唤醒和返回照片 |
 | `window` | EUI 指针队列与控件、GPU 像素、原生命中、窗口缩放、侧栏、卡片、菜单、画廊、编辑和全屏画布 |
 
-窗口测试使用自带样片和独立的 `test-profile` 目录。指针事件发往 EUI 输入队列，不移动系统鼠标。若窗口变为可见、取得焦点、绑定显示器或提前关闭，后台测试会失败。测试程序只在启用 `SPRIG_WINDOW_TEST` 时构建，不随发行包分发。
+窗口测试使用自带样片和独立的 `test-profile`、`video-profile` 目录。视频测试用 miniaudio 空设备，不会向扬声器输出。`tests/media` 中的短片用 FFmpeg 的 testsrc2 图案生成，有声音的样片配 880 Hz 正弦测试音。`broken.mp4` 为手工构造的残缺文件，`photo.jpg` 取自测试目录的 EXIF 样片。指针事件发往 EUI 输入队列，不移动系统鼠标。若窗口变为可见、取得焦点、绑定显示器或提前关闭，后台测试会失败。测试程序只在启用 `SPRIG_WINDOW_TEST` 时构建，不随发行包分发。
 
 ### 后台查看界面
 

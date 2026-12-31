@@ -12,6 +12,7 @@
 | [album_navigation.cpp](../src/album_navigation.cpp)、[album_menu.cpp](../src/album_menu.cpp) | 双行顶栏、路径与浮窗、封面、右键菜单和排除管理 |
 | [album.cpp](../src/album.cpp)、[layout.hpp](../src/layout.hpp)、[profile.cpp](../src/profile.cpp) | 可视网格、分组、日历、时间轴、设置和位置 |
 | [images.cpp](../src/images.cpp)、[codec.cpp](../src/codec.cpp)、[exif.cpp](../src/exif.cpp) | 异步解码、缩略图缓存、纹理生命周期、方向与属性 |
+| [video.cpp](../src/video.cpp)、[playback.cpp](../src/playback.cpp)、[video_ui.cpp](../src/video_ui.cpp) | [本地视频](video.md)的取帧、播放时钟、音频设备和查看控件 |
 | [resample.cpp](../src/resample.cpp)、[sampler.cpp](../src/sampler.cpp) | CPU 缩略图滤波、GPU 显示采样 |
 | [viewer.cpp](../src/viewer.cpp)、[editor.cpp](../src/editor.cpp)、[edit_ui.cpp](../src/edit_ui.cpp) | 看图、底部画廊、像素编辑和撤销 |
 | [ui.cpp](../src/ui.cpp)、[frame.cpp](../src/frame.cpp)、[platform.cpp](../src/platform.cpp) | 组合界面、设置弹窗、原生窗口、全屏和平台接口 |

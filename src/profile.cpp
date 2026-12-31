@@ -45,6 +45,16 @@ bool Preferences::load(const fs::path& folder) {
             if (row >> key >> enabled) next.sidebarTree = enabled;
             continue;
         }
+        if (line.compare(0,6,"audio ")==0) {
+            std::string key;
+            int level;
+            bool mute;
+            if (row >> key >> level >> mute) {
+                next.volume=std::clamp(level,0,100);
+                next.muted=mute;
+            }
+            continue;
+        }
         int album, sort;
         AlbumPosition p;
         if (row >> album >> sort >> p.index >> p.pathKey >> p.offset) {
@@ -66,6 +76,7 @@ bool Preferences::save(const fs::path& folder) const {
     out << tile << ' ' << grouped << ' ' << timeline << ' ' << collapsed << ' ' << railWidth << '\n'
         << dark << ' ' << showNames << ' ' << (order.key==SortKey::Name) << ' ' << order.ascending << '\n';
     out << "sidebarTree " << sidebarTree << '\n';
+    out << "audio " << volume << ' ' << muted << '\n';
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
     for (const auto& [key,p] : positions) {
         if (p.index < 0 && p.offset <= 0) continue;

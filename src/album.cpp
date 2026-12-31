@@ -55,7 +55,7 @@ std::pair<string,string> heading(const Row& row,const vector<Photo>& photos){
         }
     }
     if(!detail.empty()) detail+="  ·  ";
-    return {title,detail+to_string(row.count)+" 张"};
+    return {title,detail+to_string(row.count)+" 项"};
 }
 
 string captionFor(const string& filename,float width,float size){
@@ -143,7 +143,7 @@ void Sprig::album(Ui& u){
     int first=grid.firstAt(scroll);
     albumBar(u,margin,right,first);
     if(!total && !cards.height){
-        label(u,"empty",library.busy?"正在查找照片…":!query.empty()?"没有找到匹配的照片":favorites?"点击照片上的爱心，添加到收藏":"这个文件夹里还没有可显示的照片",
+        label(u,"empty",library.busy?"正在查找照片和视频…":!query.empty()?"没有找到匹配的照片或视频":favorites?"点击缩略图上的爱心，添加到收藏":"这个文件夹里还没有可显示的照片或视频",
               rail,top+viewH*.42f,space,40,16,theme.gray,400,Align::Center);
         return;
     }
@@ -188,7 +188,8 @@ void Sprig::album(Ui& u){
                 const auto& p=photos[index];
                 string id="thumb."+to_string(index);
                 float x=std::round((margin+c*pitch)*dpi)/dpi-margin+4;
-                auto img=images.thumbnail(p,edge);
+                int seconds=0;
+                auto img=images.thumbnail(p,edge,&seconds);
                 if(img && *img){
                     u.image(id+".image").position(x,y).size(side,side).texture(*img)
                         .fit(eui::ImageFit::Stretch).radius(radius).build();
@@ -199,6 +200,15 @@ void Sprig::album(Ui& u){
                         if(!prefs.showNames && side>80)
                             label(u,id+".error",p.name,x+4,y+side/2+12,side-8,24,12,theme.gray,400,Align::Center);
                     }
+                }
+                if(isVideo(p.name)){
+                    string time=seconds?videoTime(seconds):"";
+                    float tag=measure(time,12,550)+26;
+                    if(time.empty() || side<tag+12){time.clear();tag=20;}
+                    float tx=x+(side<60?3:6),ty=y+side-(side<60?23:26);
+                    box(u,id+".tag",tx,ty,tag,20,rgb(0x0a1611,.74f),6);
+                    icon(u,id+".play","play",tx+3,ty+3,14,white);
+                    if(!time.empty()) label(u,id+".time",time,tx+19,ty,tag-20,20,12,white,550);
                 }
                 if(prefs.showNames){
                     const float size=side<80?11.f:13.f;
@@ -296,7 +306,7 @@ void Sprig::calendar(Ui& u){
             u.rect(id).position(0,top).size(w-70,41).states(fill.resting,fill.hover,fill.pressed).radius(8).onScroll(wheelDate)
                 .onClick([this,first=item.first]{jump=first;modal=Modal::None;}).build();
             label(u,id+"d",dateName(item.day),13,top,165,41,15);
-            label(u,id+"n",to_string(item.count)+" 张",w-193,top,108,41,13,theme.gray,400,Align::Right);
+            label(u,id+"n",to_string(item.count)+" 项",w-193,top,108,41,13,theme.gray,400,Align::Right);
             if(item.day.size()<10) button(u,id+"next","right","",w-66,top,36,41,[page,day=item.day]{page(day);},Soft);
         }
     }).build();

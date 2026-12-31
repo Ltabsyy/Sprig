@@ -121,6 +121,7 @@ bool WindowFrame::pointerActivity(){
     // Only recompose to restart the timer when waking from idle.
     return hidden;
 }
+bool WindowFrame::cursorVisible() const {return !saved || saved->hideAt>now();}
 void WindowFrame::updateCursor(Ui& u){
     if(!saved || !saved->hideAt) return;
     if(now()>=saved->hideAt){

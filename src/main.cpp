@@ -96,6 +96,7 @@ int main(int argc,char** argv){
         return 2;
     }
 #endif
+    opts.silentDevice=hidden;
     int code=hidden?sprig::runHidden():eui_app_run();
     return code?code:result;
 }
@@ -104,8 +105,9 @@ double now(){
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
-Sprig::Sprig(Options o):options(std::move(o)),library(options.profile,app::requestUpdate),images(options.profile){
+Sprig::Sprig(Options o):options(std::move(o)),library(options.profile,app::requestUpdate),images(options.profile,options.silentDevice){
     loadSettings();
+    images.video.volume(prefs.muted?0:prefs.volume/100.f);
     if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
     library.addBatch(std::move(options.folders));
     receive(options.files);
@@ -159,10 +161,11 @@ void Sprig::backToAlbum(){
 void Sprig::pick(bool folder){
     eui::platform::FileDialogOptions d;
     d.parent=glfwGetCurrentContext();
-    d.prompt=folder?"添加照片文件夹":"选择图片";
+    d.prompt=folder?"添加相册文件夹":"选择照片或视频";
     if(!folder){
-        d.allowMultiple=true; d.filterName="图片";
+        d.allowMultiple=true; d.filterName="照片和视频";
         d.allowedExtensions.assign(imageExtensions.begin(),imageExtensions.end());
+        d.allowedExtensions.insert(d.allowedExtensions.end(),videoExtensions.begin(),videoExtensions.end());
     }
     auto r=folder?eui::platform::selectDirectoryDialog(d):eui::platform::openFileDialog(d);
     if(r.selected()) receive(r.paths);
@@ -238,7 +241,7 @@ void Sprig::open(Tab item){
 void Sprig::activate(int n){
     viewing=true;
     active=tabs.empty()?-1:std::clamp(n,0,int(tabs.size())-1);
-    infoScroll=0; gifFrame=0; gifTime=0; lastClick=0;
+    infoScroll=0; gifFrame=0; gifTime=0; lastClick=0; scrub=-1;
     images.show(active<0?string():tab().path);
 }
 void Sprig::closeTab(int n){
@@ -274,6 +277,7 @@ void Sprig::fullscreen(bool enable){
         if(!enable){t.zoom=windowedView.zoom;t.dx=windowedView.dx;t.dy=windowedView.dy;}
     }
     hovered.clear();
+    scrub=-1;
     lastClick=0;
     app::requestUpdate();
 }
@@ -326,12 +330,19 @@ void Sprig::key(const eui::KeyEvent& e){
         else if(viewing) backToAlbum();
         else if(!query.empty()){query.clear();applyFilter();}
     } else if(viewing && active>=0){
-        if(k==K::Left || k==K::Right) selectPhoto(tab().index+(k==K::Left?-1:1));
+        auto& movie=images.video;
+        if(movie.active() && shift && (k==K::Left || k==K::Right))
+            movie.seek(movie.position+(k==K::Left?-5:5));
+        else if(k==K::Left || k==K::Right) selectPhoto(tab().index+(k==K::Left?-1:1));
         else if(k==K::I && !editing){
             if(frame.fullscreen()){fullscreen(false);tab().info=true;}
             else tab().info=!tab().info;
         }
         else if(k==K::F) favorite();
+        else if(movie.active()){
+            if(k==K::Space && e.action!=core::KeyAction::Repeat) movie.toggle();
+            if(k==K::M && e.action!=core::KeyAction::Repeat) setVolume(prefs.volume?prefs.volume:70,!prefs.muted && prefs.volume!=0);
+        }
         else if(k==K::E && !editing) edit();
         else if(k==K::R) rotate(shift?-1:1);
         else if(k==K::Digit0 || k==K::Numpad0) tab().reset();

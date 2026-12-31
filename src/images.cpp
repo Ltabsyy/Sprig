@@ -7,6 +7,7 @@
 #include <atomic>
 #include <filesystem>
 #include <cstdio>
+#include <fstream>
 
 namespace sprig {
 namespace fs = std::filesystem;
@@ -32,7 +33,8 @@ std::uint64_t keyFor(std::uint64_t source,int edge) {
     const auto size=(source^std::uint64_t(edge))*prime;
     return (size^3)*prime;
 }
-Bitmap readThumbnail(Decoder& decoder,const fs::path& dir,std::uint64_t id,const std::string& path,int edge,bool* preview) {
+Bitmap readThumbnail(Decoder& decoder,const fs::path& dir,std::uint64_t id,const std::string& path,int edge,bool* preview,
+                     int& seconds,const std::atomic_bool* cancel) {
     // Format the stable on-disk name only for jobs that missed the memory cache.
     char digits[17];
     std::snprintf(digits,sizeof digits,"%016llx",static_cast<unsigned long long>(id));
@@ -43,13 +45,17 @@ Bitmap readThumbnail(Decoder& decoder,const fs::path& dir,std::uint64_t id,const
     if(fs::is_regular_file(file,ec)){
         // Our PNG copies already contain upright pixels and no metadata.
         Bitmap cached=decoder.decode(file.u8string(),edge,nullptr,false,1);
-        if(cached && cached.width==cached.height) return cached;
+        if(cached && cached.width==cached.height){
+            if(cancel) std::ifstream(shard/(key+".sec"))>>seconds;
+            return cached;
+        }
     }
-    Bitmap result=decoder.thumbnail(path,edge,preview);
+    Bitmap result=cancel?videoPoster(path,edge,seconds,*cancel):decoder.thumbnail(path,edge,preview);
     if(preview && *preview) return result; // Never persist a reduced decode.
     if(result){
         fs::create_directories(shard,ec);
         if(!ec && savePngCopy(result,file.u8string())){
+            if(cancel && seconds>0) std::ofstream(shard/(key+".sec"))<<seconds;
             // Amortize pruning, and only touch cache files with our own naming pattern.
             static std::atomic<unsigned> writes{0};
             if(++writes%8==0) {
@@ -67,7 +73,10 @@ Bitmap readThumbnail(Decoder& decoder,const fs::path& dir,std::uint64_t id,const
                 for(auto& item:old){
                     if(bytes<3*1024*1024 || item.second==file) break;
                     auto size=fs::file_size(item.second,ec);
-                    if(!ec && fs::remove(item.second,ec)) bytes-=std::min(size,bytes);
+                    if(!ec && fs::remove(item.second,ec)){
+                        bytes-=std::min(size,bytes);
+                        fs::remove(item.second.replace_extension(".sec"),ec);
+                    }
                 }
             }
         }
@@ -135,12 +144,12 @@ Bitmap readTexture(const Texture& texture){
     if(glGetError()!=GL_NO_ERROR) return {};
     return b;
 }
-Images::Images(const std::string& profile):dir(fs::u8path(profile)/"thumbs-v2"){
+Images::Images(const std::string& profile,bool silent):silentDevice(silent),dir(fs::u8path(profile)/"thumbs-v2"){
     const unsigned count=std::clamp(std::thread::hardware_concurrency()/2,2u,4u);
-    for(unsigned n=0;n<count;n++) workers.emplace_back(&Images::run,this,n==0);
+    for(unsigned n=0;n<count;n++) workers.emplace_back(&Images::run,this,n==0,false);
 }
 Images::~Images(){
-    { std::lock_guard guard(mutex); stop=true; cancel=true; }
+    { std::lock_guard guard(mutex); stop=true; cancel=cancelPoster=true; }
     signal.notify_all();
     for(auto& worker:workers) worker.join();
 }
@@ -148,14 +157,20 @@ void Images::show(std::string path,bool reload){
     if(path==current.path && !reload) return;
     sampler.clear();
     current={}; current.path=path;
+    if(isVideo(path)){
+        video.open(path,silentDevice);
+        fileInfo(path,current.bytes,current.modified,current.created);
+        path.clear();
+    }else video.close();
     std::lock_guard guard(mutex);
     cancel=true;
     decoded.reset();
     requested=std::move(path);
-    pending.clear();
-    if(!requested.empty()) signal.notify_one();
+    pending.clear(); posters.clear();
+    if(!requested.empty()) signal.notify_all();
 }
-void Images::run(bool foreground){
+void Images::run(bool foreground,bool posterWorker){
+    auto& queue=posterWorker?posters:pending;
     // MSVC runs thread_local destructors during DLL_THREAD_DETACH. Release
     // WIC and uninitialize COM here, before Windows starts detaching DLLs.
     Decoder decoder;
@@ -165,16 +180,17 @@ void Images::run(bool foreground){
             std::unique_lock guard(mutex);
             // Leave one worker available for a sudden jump or opening a photo
             // while the others are filtering large originals in the background.
-            signal.wait(guard,[&]{return stop || (!loading && !requested.empty()) ||
-                (!pending.empty() && ready.size()<12 &&
-                (!foreground || pending.front().priority==Visible));});
+            signal.wait(guard,[&]{return stop || (!posterWorker && !loading && !requested.empty()) ||
+                (!queue.empty() && ready.size()<12 &&
+                (!foreground || queue.front().priority==Visible));});
             if(stop) return;
-            if(!loading && !requested.empty()){
+            if(!posterWorker && !loading && !requested.empty()){
                 j.path.swap(requested);
                 loading=true;
                 cancel=false;
             } else {
-                j=std::move(pending.front()); pending.pop_front();
+                j=std::move(queue.front()); queue.pop_front();
+                if(posterWorker){posterKey=j.key;cancelPoster=false;}
                 if(!activeTiles.insert(j.key).second) continue;
             }
         }
@@ -198,11 +214,15 @@ void Images::run(bool foreground){
         } else {
             bool preview=false;
             Bitmap tile;
-            try { tile=readThumbnail(decoder,dir,j.key,j.path,j.edge,j.priority==Refine?nullptr:&preview); }
+            int seconds=0;
+            try { tile=readThumbnail(decoder,dir,j.key,j.path,j.edge,j.priority==Refine?nullptr:&preview,
+                                     seconds,posterWorker?&cancelPoster:nullptr); }
             catch(...) {}
             std::lock_guard guard(mutex);
             if(stop) return;
-            ready.push_back({j.key,preview,std::move(tile)});
+            if(posterWorker) posterKey=0;
+            if(posterWorker && cancelPoster) activeTiles.erase(j.key);
+            else ready.push_back({j.key,preview,std::move(tile),seconds});
         }
         app::requestUpdate();
     }
@@ -215,6 +235,13 @@ void Images::retryFailed(){
 }
 void Images::poll(){
     ++frame;
+    if(video.active()){
+        video.poll();
+        current.loaded=!video.waiting();
+        current.info.width=video.info.width;
+        current.info.height=video.info.height;
+        if(video.info.angle%180) std::swap(current.info.width,current.info.height);
+    }
     std::optional<Picture> pic;
     std::deque<Result> done;
     {
@@ -238,11 +265,11 @@ void Images::poll(){
             continue;
         }
         memory-=entry.bytes;
-        entry={std::move(texture),frame,r.bitmap.rgba.size(),r.preview};
+        entry={std::move(texture),frame,r.bitmap.rgba.size(),r.preview,r.seconds};
         memory+=entry.bytes;
     }
 }
-const Texture* Images::thumbnail(const Photo& p,int edge){
+const Texture* Images::thumbnail(const Photo& p,int edge,int* seconds){
     auto chosen=tileSize(edge);
     edge=*chosen;
     const auto source=sourceKey(p);
@@ -251,6 +278,7 @@ const Texture* Images::thumbnail(const Photo& p,int edge){
     if(i!=cache.end()){
         i->second.used=frame;
         if(i->second.preview) next[Refine].push_back({p.path,key,edge,Refine});
+        if(seconds) *seconds=i->second.seconds;
         return &i->second.texture;
     }
     next[Visible].push_back({p.path,key,edge});
@@ -262,6 +290,7 @@ const Texture* Images::thumbnail(const Photo& p,int edge){
         auto old=cache.find(keyFor(source,edges[index]));
         if(old!=cache.end() && old->second.texture) {
             old->second.used=frame;
+            if(seconds) *seconds=old->second.seconds;
             return &old->second.texture;
         }
     }
@@ -299,16 +328,25 @@ void Images::finishFrame(){
         }
     }
     std::lock_guard guard(mutex);
-    pending.clear();
+    pending.clear(); posters.clear();
+    bool needed=false;
     for(auto& batch:next){
-        for(auto& j:batch)
-            if(!activeTiles.count(j.key)) pending.push_back(std::move(j));
+        for(auto& j:batch){
+            if(posterKey==j.key) needed=true;
+            if(!activeTiles.count(j.key))
+                (isVideo(j.path)?posters:pending).push_back(std::move(j));
+        }
         batch.clear();
     }
-    if(!pending.empty()) signal.notify_all();
+    if(posterKey && !needed) cancelPoster=true;
+    if(!posters.empty() && !startedPosters){
+        workers.emplace_back(&Images::run,this,false,true);
+        startedPosters=true;
+    }
+    if(!pending.empty() || !posters.empty()) signal.notify_all();
 }
 bool Images::busy(){
     std::lock_guard guard(mutex);
-    return loading || !requested.empty() || decoded || !pending.empty() || !activeTiles.empty();
+    return loading || video.waiting() || !requested.empty() || decoded || !pending.empty() || !posters.empty() || !activeTiles.empty();
 }
 } // namespace sprig

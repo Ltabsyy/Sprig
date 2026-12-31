@@ -26,6 +26,8 @@ struct Preferences {
     int tile = tileDefault;
     bool grouped = false, timeline = false, collapsed = false;
     bool dark = false, showNames = false, sidebarTree = false;
+    int volume=70;
+    bool muted=false;
     Order order;
     void setTile(int size);
     AlbumPosition& position(int root, bool favorites);

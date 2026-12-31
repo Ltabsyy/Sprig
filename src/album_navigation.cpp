@@ -58,8 +58,8 @@ void Sprig::albumTitleBar(Ui& u,float margin,bool showTools){
     const bool tiny=sw<190;
     frame.controls={sx,13,sw,36};
     components::input(u,"search").position(sx,13).size(sw,36).style(inputStyle())
-        .value(query).placeholder(tiny?"搜索":sw<280?"搜索照片":"搜索照片、相册或日期")
-        .accessibleName("搜索照片、相册或日期").inset(tiny?28:36).fontSize(17.5f)
+        .value(query).placeholder(tiny?"搜索":sw<280?"搜索文件":"搜索文件、相册或日期")
+        .accessibleName("搜索文件、相册或日期").inset(tiny?28:36).fontSize(17.5f)
         .onChange([this](const string& s){query=s;applyFilter();}).build();
     icon(u,"search.icon","search",sx+(tiny?7:11),23,16,theme.gray);
     if(query.empty()){
@@ -78,11 +78,11 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
         const bool direct=!folder->aggregate();
         button(u,"scope",direct?"folder":"image",direct?"仅本层":"包含下层",x,72,108,36,
                [this,direct]{library.setScope(root,direct);},direct?Selected:Soft);
-        hint(u,"scope",direct?"包含下层的照片":"仅看本层，显示子相册封面");
+        hint(u,"scope",direct?"包含下层的照片和视频":"仅看本层，显示子相册封面");
         x-=12;
     }
     if(current){
-        string count=to_string(photos.size())+" 张";
+        string count=to_string(photos.size())+" 项";
         if(!library.cards().empty() && (room>=685 || photos.empty())){
             auto sub=to_string(library.cards().size())+" 个子相册";
             count=photos.empty()?sub:sub+"  ·  "+count;
@@ -113,7 +113,7 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
         // Dismissing over the grid must not also open a photo underneath.
         if(pathMenu.target) u.rect("path.dismiss").position(rail,111).size(width-rail,height-111)
             .zIndex(5).color(clear).blockPointer().onScroll([this](auto&){pathMenu={};}).build();
-    }else label(u,"album",favorites?"我的收藏":"所有照片",margin,65,x-margin,48,room<620?19.f:23.f,theme.ink,700);
+    }else label(u,"album",favorites?"我的收藏":"全部照片和视频",margin,65,x-margin,48,room<620?19.f:23.f,theme.ink,700);
 }
 
 void Sprig::folderPath(Ui& u,float x,float room){
@@ -219,7 +219,7 @@ void Sprig::folderMenu(Ui& u,float anchor){
                 const int target=list[i];
                 const auto& dir=*library.folder(target);
                 const auto& name=dir.name;
-                const auto count=to_string(dir.total)+" 张";
+                const auto count=to_string(dir.total)+" 项";
                 const auto id="path.item."+to_string(i);
                 const float countW=measure(count,13)+5;
                 const bool activeMenu=modal==Modal::AlbumMenu && managedFolder.id==target;
@@ -262,7 +262,7 @@ void Sprig::folderCards(Ui& u,const FolderGrid& cards,GridHint& tip,
         if(!folder) continue;
         const auto id="folder.card."+to_string(i);
         const auto& name=folder->name;
-        const auto count=to_string(card.count)+" 张";
+        const auto count=to_string(card.count)+" 项";
         const float countW=measure(count,12)+4;
         const bool hot=hovered==id;
         u.rect(id).position(x,y).size(w,h).radius(10).states(fill.resting,fill.hover,fill.pressed)

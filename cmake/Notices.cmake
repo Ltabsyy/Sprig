@@ -77,6 +77,16 @@ if(WIN32)
     _sprig_notice("tray · Windows bridge" "tray/LICENSE")
 endif()
 
+set(_lgpl "${CMAKE_CURRENT_LIST_DIR}/../LICENSES/LGPL-2.1.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_lgpl}")
+file(READ "${_lgpl}" _lgpl_text)
+file(APPEND "${_sprig_notices}" "
+FFmpeg 9.1 · https://ffmpeg.org/ · Copyright (c) the FFmpeg developers
+Sprig uses statically linked FFmpeg libraries under LGPL v2.1 or later.
+The matching Sprig-${PROJECT_VERSION}-source.zip includes the unmodified FFmpeg source,
+build configuration and instructions for rebuilding and relinking (docs/video.md).
+https://github.com/Ltabsyy/Sprig/releases
+\n${_lgpl_text}\n")
 if(WIN32)
     # A standalone copy of the EXE carries both license texts.
     configure_file(LICENSE generated/SPRIG-LICENSE.txt COPYONLY)
@@ -85,4 +95,4 @@ if(WIN32)
         "${CMAKE_CURRENT_BINARY_DIR}/generated/SPRIG-LICENSE.txt;${CMAKE_CURRENT_BINARY_DIR}/generated/THIRD-PARTY.txt")
 endif()
 install(FILES "${_sprig_notices}" "${CMAKE_CURRENT_LIST_DIR}/../LICENSE" DESTINATION "${SPRIG_INSTALL_DIR}")
-install(FILES "${_ftl}" DESTINATION "${SPRIG_INSTALL_DIR}/LICENSES")
+install(FILES "${_ftl}" "${_lgpl}" DESTINATION "${SPRIG_INSTALL_DIR}/LICENSES")

@@ -16,3 +16,4 @@ SprigData/
 zhitou.cache
 zhitou.cache.tmp*
 .DS_Store
+/third_party/ffmpeg-*.tar.xz

@@ -121,8 +121,8 @@ void Sprig::albumMenu(Ui& u){
                        selected?theme.green:theme.gray,400,Align::Right);
         top+=36;
     };
-    scope(false,"album.local","仅本层照片");
-    scope(true,"album.aggregate","包含所有下层照片");
+    scope(false,"album.local","仅看本层");
+    scope(true,"album.aggregate","包含所有下层");
     if(fold){
         action(f.collapsed?"album.expand":"album.fold",f.collapsed?"expand":"fold",
                f.collapsed?"展开子相册":"折叠子相册",[this]{
@@ -206,7 +206,7 @@ void Sprig::excludedFolders(Ui& u){
             const auto key="restore."+to_string(item.id);
             auto path=source.folderName()+" / "+fs::u8path(item.path).lexically_relative(fs::u8path(source.path)).generic_u8string();
             box(u,key+".bg",0,top,w-32,59,theme.paper,9);
-            label(u,key+".name",item.name+"  ·  "+to_string(item.total)+" 张",12,top+4,w-127,27,14,theme.ink,550);
+            label(u,key+".name",item.name+"  ·  "+to_string(item.total)+" 项",12,top+4,w-127,27,14,theme.ink,550);
             label(u,key+".path",albumLabel(path,w-127,400,12),12,top+30,w-127,23,12,theme.gray);
             button(u,key,"","恢复",w-108,top+12,64,35,[this,id=item.id]{library.exclude(id,false);},Selected);
             u.find(key)->onScroll=scrollList;

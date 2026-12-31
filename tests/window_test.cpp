@@ -86,7 +86,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
     static const string dawnName="黄昏与晨曦 · 海岸线与漫长假期里的第一场日出";
     static int cityId=0,dawnId=0,otherTab=0;
     static std::weak_ptr<const vector<Photo>> otherGallery;
-    static float cardsY=0,gridX=0,gridW=0;
+    static float cardsY=0,gridX=0,gridW=0,addX=0,addY=0;
     static GLFWcursorposfun cursorMotion=nullptr;
     static int scrollRoot=0;
     static float albumY=0,allY=0,favoritesY=0;
@@ -1071,48 +1071,78 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
         if(cardsY<160 || a.albumPosition().index!=-1 || a.albumPosition().offset<=0) return fail("scroll within covers");
         a.saveSettings();
         a.prefs={};a.loadSettings();
-        if(!click("path.ancestor.0")) return fail("click ancestor");
+        // Drive the real breadcrumb hit regions, not just their callbacks.
+        cursorMotion=glfwSetCursorPosCallback(glfwGetCurrentContext(),nullptr);
+        auto name=ui.find("path.ancestor.0");
+        point(name->x+12,name->y+16,Left);
     }else if(stage==88){
-        if(a.root!=outingId || !click("folder.card.0")) return fail("return to intermediate folder");
+        if(now()-stageStarted<.1) return 0;
+        if(a.root!=outingId || a.pathMenu.target || !click("folder.card.0")) return fail("return to intermediate folder");
     }else if(stage==89){
         if(std::abs(a.scroll-cardsY)>.1f) return fail("cover position lost");
         press(Key::Home);
-        // A desktop mouse move must not replace motion queued by this probe.
-        cursorMotion=glfwSetCursorPosCallback(glfwGetCurrentContext(),nullptr);
         auto crumb=ui.find("path.ancestor.0");
         if(!crumb) return fail("missing ancestor");
         point(crumb->x+12,crumb->y+16);
     }else if(stage==90){
         if(now()-stageStarted<.1) return 0;
-        auto panel=ui.find("path.menu"),rows=ui.find("path.rows"),item=ui.find("path.item.0");
-        if(!panel || !rows || !item || a.pathMenu.target!=outingId) return fail("path preview");
-        static bool entered=false;
-        if(entered && a.pathMenu.hot!="path.item.0") return fail("lost preview on entering child row");
-        point(panel->x+rows->x+140,panel->y+rows->y+item->y+18,entered?Right:Move);
-        if(!entered){entered=true;stageStarted=now();return 0;}
+        static int phase=0;
+        auto toggle=ui.find("path.ancestor.0.toggle"),current=ui.find("path.current");
+        auto panel=ui.find("path.menu");
+        if(!toggle || !current || a.root!=cityId || !separated("path.ancestor.0","path.ancestor.0.toggle") ||
+           !separated("path.ancestor.0.toggle","path.current")) return fail("breadcrumb hit areas");
+        const bool closed=phase<3 || phase==4 || phase==6;
+        if(closed && (panel || a.pathMenu.target)) return fail("breadcrumb opened on hover or failed to dismiss");
+        if(!closed && (!panel || a.pathMenu.target!=(phase<6?cityId:outingId)))
+            return fail("breadcrumb click or unwanted hover switch");
+        if(phase==0) point(toggle->x+12,toggle->y+18);
+        else if(phase==1) point(current->x+12,current->y+18);
+        else if(phase==2 || phase==3 || phase==4){
+            if(phase==2) captureStage("path-hover");
+            if(phase==3) captureStage("path-click");
+            point(current->x+12,current->y+18,Left);
+        }else if(phase==5){
+            auto grid=ui.find("grid"),card=ui.find("folder.card.0");
+            if(!grid || !card || panel->x<grid->x+card->x+20) return fail("no uncovered card");
+            point(grid->x+card->x+20,grid->y+card->y+20,Left);
+        }else if(phase==6) point(toggle->x+12,toggle->y+18,Left);
+        else if(phase==7) point(current->x+12,current->y+18);
+        else{
+            auto rows=ui.find("path.rows"),item=ui.find("path.item.0");
+            if(!rows || !item) return fail("ancestor child list");
+            captureStage("path-ancestor");
+            point(panel->x+rows->x+140,panel->y+rows->y+item->y+18,Right);
+        }
+        if(++phase<=8){stageStarted=now();return 0;}
     }else if(stage==91){
         if(now()-stageStarted<.1) return 0;
         static int phase=0;
         auto panel=ui.find("path.menu");
-        if(!panel) return fail("lost path preview");
+        if(!panel){
+            std::cerr<<"phase "<<phase<<" target "<<a.pathMenu.target<<" root "<<a.root<<" modal "<<int(a.modal)<<"\n";
+            captureStage("lost-path");
+            return fail("lost path preview");
+        }
         if(phase==0){
             if(!ui.find("album.rename") || !ui.find("album.excludeChildren") ||
                !ui.find("album.promote") || a.managedFolder.id!=cityId || a.root!=cityId)
                 return fail("path preview actions");
             captureStage("path-context");
             press(Key::Escape);
-            auto current=ui.find("path.current");
-            point(current->x+12,current->y+16);
         }else if(phase==1){
+            if(ui.find("album.menu") || a.pathMenu.target!=outingId) return fail("close nested context menu");
+            auto current=ui.find("path.current");
+            point(current->x+12,current->y+16,Left);
+        }else if(phase==2){
             auto rows=ui.find("path.rows"),item=ui.find("path.item.4");
             if(!rows || !item || !ui.find("path.scroll") || a.pathMenu.target!=cityId)
                 return fail("switch from preview actions to child list");
             point(panel->x+rows->x+72,panel->y+rows->y+item->y+24,Left);
-        }else if(phase==2){
+        }else if(phase==3){
             auto up=ui.find("path.up");
             if(!up || !ui.find("path.end") || a.root!=a.library.children(cityId)[4] ||
-               a.pathMenu.target!=a.root || panel->height.value<238)
-                return fail("short preview lost the pointer");
+               a.pathMenu.target!=a.root || panel->height.value>125)
+                return fail("compact menu at leaf");
             point(panel->x+up->x+24,panel->y+up->y+16,Left);
         }else{
             if(a.root!=cityId || a.pathMenu.target!=cityId || !ui.find("path.item.4"))
@@ -1120,10 +1150,10 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
             press(Key::Escape);
             point(10,10);
         }
-        if(++phase<=3){stageStarted=now();return 0;}
+        if(++phase<=4){stageStarted=now();return 0;}
         a.query="夜景";a.applyFilter();
     }else if(stage==92){
-        if(a.pathMenu.open || a.library.cards().size()!=1 || a.library.cards()[0].count!=1 ||
+        if(a.pathMenu.target || ui.find("path.menu") || a.library.cards().size()!=1 || a.library.cards()[0].count!=1 ||
            !click("folder.card.0") || a.query!="夜景") return fail("filtered directory navigation");
     }else if(stage==93){
         if(a.ancestors.size()!=2 || !click("folder.card.0")) return fail("deep intermediate folder");
@@ -1139,16 +1169,33 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
             a.open({a.library.photos().front().path,a.library.snapshot(),0});
             otherTab=a.active;
             otherGallery=a.tab().list;
-            a.backToAlbum();
-            if(!rightClick("path.current")) return fail("leaf actions");
         }else if(phase==1){
-            if(!click("album.siblings")) return fail("deep batch action");
+            if(!click("back")) return fail("return from leaf photo");
+        }else if(phase==2){
+            auto current=ui.find("path.current");
+            if(!current) return fail("missing path after returning");
+            point(current->x+10,current->y+20);
+        }else if(phase==3){
+            if(now()-stageStarted<.1) return 0;
+            if(ui.find("path.menu") || !rightClick("path.current")) return fail("hover after viewer back or leaf actions");
+        }else if(phase==4){
+            auto toggle=ui.find("path.ancestor.0.toggle");
+            if(!toggle) return fail("deep path missing first ancestor");
+            point(toggle->x+12,toggle->y+20,Right);
+        }else if(phase==5){
+            if(now()-stageStarted<.1) return 0;
+            if(a.managedFolder.id!=outingId || a.pathMenu.target) return fail("retarget menu to ancestor arrow");
+            auto current=ui.find("path.current");
+            point(current->x+12,current->y+18,Right);
+        }else if(phase==6){
+            if(now()-stageStarted<.1) return 0;
+            if(a.managedFolder.id!=a.root || !click("album.siblings")) return fail("deep batch action");
         }else{
             auto place=ui.find("batch.source");
             if(!place || place->text!="秋游  /  杭州  /  西湖风景区  /  白堤  /  断桥" ||
                !click("cancel") || !click("clear")) return fail("batch parent path");
         }
-        if(++phase<=2) return 0;
+        if(++phase<=7){stageStarted=now();return 0;}
         if(!click("settings")) return fail("tree settings");
     }else if(stage==97){
         if(!click("sidebarTree") || !a.prefs.sidebarTree || ui.find("rail.split")) return fail("enable tree");
@@ -1191,22 +1238,37 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
         auto row=ui.find(treeRow(dawnId));
         if(!name || name->text.find("…")==string::npos || name->text.find("日出")==string::npos || !row)
             return fail("shortened child label");
+        auto add=ui.find("add");
+        if(!add || !add->onClick) return fail("missing sidebar add button");
+        addX=add->x;addY=add->y;
         point(82,ui.find("dirs")->y+row->y+17);
     }else if(stage==103){
         if(now()-stageStarted<.15) return 0;
+        static int phase=0;
         auto panel=ui.find("tree.panel"),album=ui.find(dir(tripId));
+        auto add=ui.find("add"),heading=ui.find("folders");
+        if(!add || !heading || add->x!=addX || add->y!=addY ||
+           (panel && (panel->y<addY+add->height.value || panel->y<heading->y+heading->height.value)))
+            return fail("floating tree moved or covered the header");
+        if(phase==4){
+            if(panel || !a.tree.hot.empty() || a.hovered!="add" || !ui.find("rail.split"))
+                return fail("add button not reachable from expanded tree");
+            captureStage("tree-header");
+            auto row=ui.find(treeRow(dawnId));
+            point(82,ui.find("dirs")->y+row->y+17);
+            ++phase;stageStarted=now();return 0;
+        }
         if(!panel || panel->width.value<=a.rail || panel->width.value>ui.find("seek")->x ||
            ui.find(treeRow(dawnId)+".name")->text!=dawnName || ui.find("grid")->x!=gridX ||
            ui.find("grid")->width.value!=gridW || ui.find("rail.split")) return fail("hover width changed grid");
         const auto toggle=dir(outingId)+".toggle";
         auto arrow=ui.find(toggle);
         if(!arrow || !album) return fail("missing top-level disclosure");
-        static int phase=0;
         if(phase==0){
             rootLayout=albumBounds(outingId);
             if(rootLayout.empty() || ui.find("dirs.seek")) return fail("initial floating layout");
             captureStage("tree-wide");
-        }else{
+        }else if(phase<=3){
             if(a.tree.hot!=toggle || rootLayout!=albumBounds(outingId) ||
                ui.find(dir(outingId)+".name")->text!="秋游") return fail("floating disclosure moved label or controls");
             if(phase==1) captureStage("tree-root-hover");
@@ -1218,6 +1280,10 @@ int probe(sprig::Sprig& a,eui::Ui& ui,bool interactive){
         }
         if(phase<3){
             point(arrow->x+12,ui.find("dirs")->y+arrow->y+13,phase?Left:Move);
+            ++phase;stageStarted=now();return 0;
+        }
+        if(phase==3){
+            point(addX+18,addY+17);
             ++phase;stageStarted=now();return 0;
         }
         point(panel->width.value-30,ui.find("dirs")->y+album->y+album->height.value+2);

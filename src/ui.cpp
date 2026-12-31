@@ -316,8 +316,7 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     images.poll();
     if(options.edit && images.current.loaded && active>=0){options.edit=false;edit();}
     frame.sortTools=frame.zoomTools={};
-    if(viewing || (modal==Modal::None ? pathMenu.hot.empty() : modal!=Modal::AlbumMenu))
-        pathMenu={};
+    if(viewing || !root || (modal!=Modal::None && modal!=Modal::AlbumMenu)) pathMenu={};
     if(frame.fullscreen()){
         tree.hot.clear();
         rail=0;
@@ -332,7 +331,6 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     sidebar(u);
     if(viewing) viewer(u); else album(u);
     albumList(u);
-    if(root && pathMenu.open) folderMenu(u,rail+albumPadding());
     sidebarSplitter(u);
     images.finishFrame();
     if(modal!=Modal::None)
@@ -366,6 +364,9 @@ void Sprig::sidebar(Ui& u){
     nav("all","grid","所有照片",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
     nav("favorites","heart","我的收藏",119,!viewing&&favorites,[this]{browse(0,true);});
     box(u,"sep",19,178,rail-38,1,theme.line);
+    if(!slim) label(u,"folders","相册",24,186,110,40,13,theme.gray,500);
+    button(u,"add","plus","",slim?14:rail-48,189,36,34,[this]{check([this]{pick(true);});});
+    hint(u,"add","添加文件夹");
     const float shift=slim?46.f:0.f;
     if(library.busy){
         string title=library.paused?"继续扫描":"暂停扫描";

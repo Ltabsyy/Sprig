@@ -128,10 +128,10 @@ struct Sprig {
     void album(Ui&);
     void albumTitleBar(Ui&,float margin,bool showTools);
     void folderPath(Ui&,float x,float room);
-    void folderMenu(Ui&,float margin);
+    void folderMenu(Ui&,float anchor);
     struct GridHint {string text; float x=0,y=0,h=0;};
     void folderCards(Ui&,const FolderGrid&,GridHint&,const std::function<void(const core::ScrollEvent&)>&);
-    void followMenu(int id,float minHeight=0);
+    void followMenu(int id);
     void albumBar(Ui&,float margin,float right,int first);
     void openCalendar();
     void calendar(Ui&);
@@ -219,22 +219,9 @@ struct Sprig {
     int columns=1, jump=-1;
     std::uint64_t lastRevision=~std::uint64_t{0},filterRevision=0;
     AlbumPosition searchPosition;
-    struct PathMenu {
-        string hot;
-        int target=0;
-        float scroll=0, anchorX=0, minHeight=0;
-        bool open=false;
-        void preview(int id,float x){
-            if(target!=id) scroll=0;
-            open=true;
-            minHeight=0;
-            target=id;
-            anchorX=x;
-        }
-        void hover(const string& id,bool over){
-            if(over) hot=id;
-            else if(hot==id) hot.clear();
-        }
+    struct {
+        int target=0; // Zero closes the breadcrumb menu.
+        float scroll=0;
     } pathMenu;
     float scroll=0,viewH=0;
     string datePrefix, hovered, flash;

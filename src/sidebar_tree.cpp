@@ -71,8 +71,8 @@ void Sprig::albumList(Ui& u){
         if(over) tree.hot=id;
         else if(tree.hot==id) tree.hot.clear();
     };
-    // Only a child row can open the panel. Once open, its header, album
-    // controls and scrollbar must remain reachable across the wider surface.
+    // Only a child row can open the panel. Keep it open across the list,
+    // including the root controls, gaps and scrollbar.
     auto keepPanel=[&](const string& id){
         if(!floating) return;
         auto& callback=u.find(id)->onHoverChanged;
@@ -81,15 +81,13 @@ void Sprig::albumList(Ui& u){
             if(previous) previous(over);
         };
     };
-    u.stack("albums.panel").size(w,listTop+shown).zIndex(floating?10:0).content([&]{
+    constexpr float pad=4;
+    u.stack("albums.panel").size(w,listTop+shown+pad).zIndex(floating?10:0).content([&]{
         if(floating){
-            const float h=listTop-178+shown;
-            u.rect("tree.panel").position(0,178).size(w,h).radius(11)
+            u.rect("tree.panel").position(0,listTop-pad).size(w,shown+2*pad).radius(11)
                 .color(theme.surface).border(1,theme.track).blockPointer().onScroll(scrollFolders).build();
             keepPanel("tree.panel");
         }
-        if(!slim) label(u,"folders","相册",24,186,110,40,13,theme.gray,500);
-        button(u,"add","plus","",slim?14:w-48,189,36,34,[this]{check([this]{pick(true);});});
         u.stack("dirs").position(0,listTop).size(w,shown).clip()
             .onFileDrop(dropHandler())
             .onScroll(scrollFolders).content([&]{
@@ -195,7 +193,5 @@ void Sprig::albumList(Ui& u){
     }).build();
     if(!tree.hot.empty() && !u.find(tree.hot)){tree.hot.clear();app::requestUpdate();}
     if(!folderTip.empty()) showHint(u,folderTip,w,folderY,folderY+40,true);
-    hint(u,"add","添加文件夹");
-    keepPanel("add");
 }
 } // namespace sprig

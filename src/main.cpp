@@ -303,14 +303,14 @@ void Sprig::key(const eui::KeyEvent& e){
         if(k==K::Escape) dismissDialog();
         app::requestUpdate(); return;
     }
-    if(k==K::Escape && pathMenu.open){
+    if(k==K::Escape && pathMenu.target){
         pathMenu={};
     }else if(!ctrl && k==K::F11){
         fullscreen(!frame.fullscreen());
     }else if(ctrl){
         if(k==K::B && !frame.fullscreen()) toggleSide();
         else if(k==K::O) check([this]{pick(false);});
-        else if(k==K::F) check([this]{viewing=false; images.show({}); focusSearch=true;});
+        else if(k==K::F) check([this]{pathMenu={};viewing=false; images.show({}); focusSearch=true;});
         else if(k==K::Tab && !tabs.empty()) check([this,shift]{activate((active+(shift?-1:1)+int(tabs.size()))%int(tabs.size()));});
         else if(k==K::W && viewing) check([this]{closeTab(active);});
         else if(k==K::S && editing) save();

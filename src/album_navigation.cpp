@@ -9,14 +9,10 @@ namespace {
 constexpr float menuWidth=326;
 }
 
-void Sprig::followMenu(int id,float minHeight){
+void Sprig::followMenu(int id){
     if(!library.folder(id)) return;
-    const auto saved=pathMenu;
     browse(id,false,true);
-    pathMenu=saved;
     pathMenu.target=id;
-    pathMenu.scroll=0;
-    pathMenu.minHeight=minHeight;
 }
 
 void Sprig::albumTitleBar(Ui& u,float margin,bool showTools){
@@ -104,8 +100,20 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
                [this]{openCalendar();},Soft);
         x-=12;
     }
-    if(root) folderPath(u,margin,x-margin);
-    else label(u,"album",favorites?"我的收藏":"所有照片",margin,65,x-margin,48,room<620?19.f:23.f,theme.ink,700);
+    if(root){
+        // Keep the triggers and list in one subtree so pressing a different
+        // arrow switches menus and pressing the same one toggles it closed.
+        auto path=u.stack("path");
+        path.size(width,111);
+        if(pathMenu.target){
+            path.zIndex(30);
+            if(modal==Modal::None) path.onOutsidePress([this]{pathMenu={};});
+        }
+        path.content([&]{folderPath(u,margin,x-margin);}).build();
+        // Dismissing over the grid must not also open a photo underneath.
+        if(pathMenu.target) u.rect("path.dismiss").position(rail,111).size(width-rail,height-111)
+            .zIndex(5).color(clear).blockPointer().onScroll([this](auto&){pathMenu={};}).build();
+    }else label(u,"album",favorites?"我的收藏":"所有照片",margin,65,x-margin,48,room<620?19.f:23.f,theme.ink,700);
 }
 
 void Sprig::folderPath(Ui& u,float x,float room){
@@ -135,56 +143,53 @@ void Sprig::folderPath(Ui& u,float x,float room){
         parts.back().width=std::min(parts.back().width,textRoom-parts.front().width);
     }else parts.front().width=std::min(parts.front().width,room-arrow);
 
+    float anchor=-1;
+    const auto normal=buttonFill(Normal);
     for(int i=0;i<int(parts.size());++i){
         const auto& part=parts[i];
         const bool current=i+1==int(parts.size());
         const string id=current?"path.current":"path.ancestor."+to_string(i);
         const float left=x-4;
-        const bool previewing=pathMenu.open && pathMenu.target==part.id;
-        const auto fill=buttonFill(previewing?Selected:Normal);
-        u.rect(id).position(left,69).size(part.width+arrow,42).radius(8)
+        const bool open=pathMenu.target==part.id;
+        const auto& name=library.folder(part.id)->name;
+        auto context=[this,n=part.id](auto& e,auto&){pathMenu={};showAlbumMenu(n,e.x,e.y);};
+        if(!current){
+            u.rect(id).position(left,69).size(part.width,42).radius(8)
+                .states(normal.resting,normal.hover,normal.pressed).accessibleName("返回 "+name)
+                .onFileDrop(dropHandler()).onContextMenu(context)
+                .onClick([this,target=part.id]{browse(target,false,true);}).build();
+        }
+        // An ancestor name navigates directly. Its chevron opens the list
+        // without leaving this album. The last name shares its chevron's action.
+        const auto fill=open?buttonFill(Selected):normal;
+        u.rect(current?id:id+".toggle").position(current?left:left+part.width,69)
+            .size(current?part.width+arrow:arrow,42).radius(8)
             .states(fill.resting,fill.hover,fill.pressed)
-            .accessibleName((current?"选择子相册 ":"返回 ")+library.folder(part.id)->name)
-            .onHover([this,id,target=part.id,left](bool over){
-                pathMenu.hover(id,over);
-                if(over) pathMenu.preview(target,left);
-            })
-            .onMove([this,left](auto& e,auto&){
-                // Even a single name can be wider than the popup.
-                const float anchor=std::max(left,float(e.x)-menuWidth+40);
-                if(pathMenu.anchorX==anchor) return false;
-                pathMenu.anchorX=anchor;
-                return pathMenu.open;
-            })
-            .onFileDrop(dropHandler())
-            .onContextMenu([this,n=part.id](auto& e,auto&){pathMenu={};showAlbumMenu(n,e.x,e.y);})
-            .onClick([this,id,current,target=part.id,left]{
-                if(!current) browse(target,false,true);
-                else if(library.revision>=filterRevision || pathMenu.open){
-                    // A click after Escape can reopen the menu without a new enter event.
-                    pathMenu.hover(id,true);
-                    pathMenu.preview(target,left);
-                    pathMenu.scroll=0;
-                }
+            .accessibleName("选择子相册 "+name).accessibleExpanded(open)
+            .onFileDrop(dropHandler()).onContextMenu(context)
+            .onClick([this,target=part.id]{
+                pathMenu={pathMenu.target==target?0:target};
             }).build();
         label(u,current?"album":id+".name",albumLabel(part.text,part.width,650,font),x,65,part.width,48,font,
-              previewing?theme.green:current?theme.ink:theme.gray,650);
-        icon(u,id+".arrow",current?"down":"right",x+part.width+1,82,16,current||previewing?theme.green:theme.gray);
+              open?theme.green:current?theme.ink:theme.gray,650);
+        icon(u,id+".arrow",current||open?"down":"right",x+part.width,82,16,current||open?theme.green:theme.gray);
+        if(open) anchor=std::max(left,left+part.width+arrow-menuWidth);
         x+=part.width+arrow;
     }
+    if(anchor>=0) folderMenu(u,anchor);
+    else if(pathMenu.target) pathMenu={}; // A resize may have hidden the open ancestor.
 }
 
-void Sprig::folderMenu(Ui& u,float margin){
+void Sprig::folderMenu(Ui& u,float anchor){
     const auto* folder=library.folder(pathMenu.target);
     if(!folder){pathMenu={};return;}
     const auto& list=library.children(folder->id);
     const bool up=folder->parent!=0;
-    const float y=110,w=std::min(menuWidth,width-margin-20);
-    const float x=std::clamp(pathMenu.anchorX,margin-4,width-w-12);
+    const float y=114,w=std::min(menuWidth,width-rail-albumPadding()-20);
+    const float x=std::min(anchor,width-w-12);
     const float row=40, top=up?53.f:8.f;
     const float body=std::min({std::max(1.f,float(list.size()))*row,320.f,height-y-top-24});
-    // Keep a stationary pointer inside the popup when the next list is shorter.
-    const float h=std::min(height-y-16,std::max(top+body+8,pathMenu.minHeight));
+    const float h=top+body+8;
     const float limit=std::max(0.f,list.size()*row-body);
     pathMenu.scroll=std::clamp(pathMenu.scroll,0.f,limit);
     auto wheelList=[this,limit](const core::ScrollEvent& e){
@@ -193,11 +198,10 @@ void Sprig::folderMenu(Ui& u,float margin){
     const auto fill=buttonFill(Normal);
     u.stack("path.menu").position(x,y).size(w,h).zIndex(30).content([&]{
         u.rect("path.panel").size(w,h).radius(12).border(1,theme.track).color(theme.surface)
-            .blockPointer().onScroll(wheelList).onHover([this](bool over){pathMenu.hover("path.panel",over);}).build();
+            .blockPointer().onScroll(wheelList).build();
         if(up){
             u.rect("path.up").position(7,7).size(w-14,39).radius(7).states(fill.resting,fill.hover,fill.pressed)
                 .accessibleName("返回上层").onScroll(wheelList)
-                .onHover([this](bool over){pathMenu.hover("path.up",over);})
                 .onClick([this,target=folder->parent]{followMenu(target);}).build();
             icon(u,"path.up.i","back",18,18,17,theme.green);
             label(u,"path.up.t","返回上层",46,7,w-58,39,14,theme.green,550);
@@ -221,9 +225,9 @@ void Sprig::folderMenu(Ui& u,float margin){
                 const bool activeMenu=modal==Modal::AlbumMenu && managedFolder.id==target;
                 u.rect(id).position(0,py).size(rowW,row).radius(7)
                     .states(activeMenu?theme.mint:fill.resting,fill.hover,fill.pressed).accessibleName(name+"，"+count)
-                    .onHover([this,id](bool over){pathMenu.hover(id,over);}).onScroll(wheelList)
+                    .onScroll(wheelList)
                     .onContextMenu([this,target](auto& e,auto&){showAlbumMenu(target,e.x,e.y);})
-                    .onClick([this,target,bottom=std::min(h,top+py+row+8)]{followMenu(target,bottom);}).build();
+                    .onClick([this,target]{followMenu(target);}).build();
                 icon(u,id+".i","folder",10,py+11,18,theme.gray);
                 label(u,id+".name",albumLabel(name,rowW-countW-60,400),39,py,rowW-countW-60,row,14);
                 label(u,id+".count",count,rowW-countW-10,py,countW,row,13,theme.gray,400,Align::Right);
@@ -236,7 +240,6 @@ void Sprig::folderMenu(Ui& u,float margin){
                 pathMenu.scroll=std::clamp((float(py)/dpi-start-thumb/2)/(body-thumb),0.f,1.f)*limit;
             };
             u.rect("path.scroll").position(w-14,top).size(14,body).color(clear)
-                .onHover([this](bool over){pathMenu.hover("path.scroll",over);})
                 .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);})
                 .onScroll(wheelList).build();
         }

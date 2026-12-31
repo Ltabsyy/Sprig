@@ -40,30 +40,17 @@ void Sprig::albumMenu(Ui& u){
         };
         const bool path=hit("path.menu"),wide=hit("tree.panel");
         const bool sidebar=wide || hit("dirs");
-        const auto* list=u.find(path?"path.rows":sidebar?"dirs":"grid");
+        const auto* list=u.find(path?"path.rows":sidebar?"dirs":hit("path")?"path":"grid");
         modal=Modal::None;
         tree.hot.clear();
-        if(path) pathMenu.hot="path.panel";
-        else pathMenu={};
+        if(!path) pathMenu={};
         if(wide) tree.hot="tree.panel";
-        if(right && !sidebar && !path && e.y<114){
-            auto dispatch=[&](const string& id){
-                auto row=u.find(id);
-                if(!row || !row->onContextMenu || !bounds(row->frame).contains(e.x,e.y)) return false;
-                row->onContextMenu(e,bounds(row->frame));
-                return true;
-            };
-            if(dispatch("path.current")) return;
-            for(int i=0;i<int(ancestors.size());++i)
-                if(dispatch("path.ancestor."+to_string(i))) return;
-        }
         if(!list || !bounds(list->frame).contains(e.x,e.y) || hit("dirs.seek") || hit("path.scroll")) return;
         for(auto it=list->orderedChildren.rbegin();it!=list->orderedChildren.rend();++it){
             const auto* row=*it;
             if(!row->onContextMenu || !bounds(row->frame).contains(e.x,e.y)) continue;
-            // Restore the popup's hover before the shield disappears. A new
-            // right-click can then reuse the exact same menu as a first click.
-            if((path || wide) && row->onHoverChanged) row->onHoverChanged(true);
+            // Restore the tree's hover before the menu shield disappears.
+            if(wide && row->onHoverChanged) row->onHoverChanged(true);
             if(right) row->onContextMenu(e,bounds(row->frame));
             return;
         }
